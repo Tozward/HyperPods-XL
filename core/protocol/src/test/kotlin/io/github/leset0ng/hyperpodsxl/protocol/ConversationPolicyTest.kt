@@ -5,10 +5,11 @@ import kotlin.test.*
 class ConversationPolicyTest {
     private val none = ConversationAction.NONE
     private val start = ConversationAction.START
+    private val update = ConversationAction.UPDATE
     private val release = ConversationAction.RELEASE
 
     @Test fun eachKnownStartAndEndOwnsAndReleasesExactlyOneOperation() {
-        for (begin in listOf(1, 2, 3)) for (end in listOf(6, 7, 8, 9)) {
+        for (begin in listOf(1, 2, 5, 12, 14)) for (end in listOf(4, 6, 7, 8, 9, 10, 11, 15)) {
             val policy = ConversationPolicy()
             assertEquals(start, policy.status(begin, true, 100))
             assertTrue(policy.active)
@@ -19,20 +20,27 @@ class ConversationPolicyTest {
         }
     }
 
-    @Test fun unknownAndEndReportsCannotStartAnOperation() {
+    @Test fun unknownAndEndOrTransitionOnlyReportsCannotStartAnOperation() {
         val policy = ConversationPolicy()
-        for (status in listOf(-1, 0, 4, 5, 6, 7, 8, 9, 10, 255)) {
-            assertEquals(none, policy.status(status, true, 100))
+        for (status in listOf(-1, 0, 3, 4, 6, 7, 8, 9, 10, 11, 13, 15, 255)) {
+            assertEquals(none, policy.status(status, true, 100), "status=$status")
             assertFalse(policy.active)
         }
     }
 
-    @Test fun repeatedStartsAndUnknownReportsDoNotStackOrRenewLease() {
+    @Test fun multiStageTransitionsEmitUpdatesWithoutRenewingLease() {
         val policy = ConversationPolicy(maxHoldMs = 1000)
         assertEquals(start, policy.status(1, true, 100))
+        assertEquals(0.40f, policy.currentLevel)
+        assertEquals(300L, policy.currentRampMs)
+        assertEquals(update, policy.status(2, true, 400))
+        assertEquals(0.30f, policy.currentLevel)
+        assertEquals(200L, policy.currentRampMs)
         assertEquals(none, policy.status(2, true, 500))
-        assertEquals(none, policy.status(3, true, 900))
-        assertEquals(none, policy.status(4, true, 1099))
+        assertEquals(update, policy.status(3, true, 900))
+        assertEquals(0.50f, policy.currentLevel)
+        assertEquals(3000L, policy.currentRampMs)
+        assertEquals(none, policy.status(255, true, 1099))
         assertTrue(policy.active)
         assertEquals(release, policy.check(true, 1100))
         assertFalse(policy.active)
@@ -40,7 +48,7 @@ class ConversationPolicyTest {
     }
 
     @Test fun timeoutOnAStartEventReleasesWithoutReacquiring() {
-        for (begin in listOf(1, 2, 3)) {
+        for (begin in listOf(1, 2, 5, 12, 14)) {
             val policy = ConversationPolicy(maxHoldMs = 1000)
             assertEquals(start, policy.status(1, true, 0))
             assertEquals(release, policy.status(begin, true, 1000))
@@ -51,14 +59,22 @@ class ConversationPolicyTest {
         }
     }
 
-    @Test fun alpha3StateThreeCanStartAndStateSevenEndsWithoutLaterReports() {
+    @Test fun end1AndPassthroughEndUse500MsReleaseWhileOthersUse300Ms() {
         val policy = ConversationPolicy()
-        assertEquals(start, policy.status(3, true, 100))
-        assertEquals(none, policy.status(3, true, 200))
-        assertEquals(release, policy.status(7, true, 300))
+        assertEquals(start, policy.status(1, true, 100))
+        assertEquals(release, policy.status(4, true, 200))
+        assertEquals(500L, policy.releaseRampMs)
         assertFalse(policy.active)
-        assertEquals(none, policy.status(7, true, 301))
-        assertEquals(none, policy.check(true, 400))
+        assertEquals(none, policy.status(4, true, 201))
+
+        assertEquals(start, policy.status(14, true, 300))
+        assertEquals(release, policy.status(15, true, 400))
+        assertEquals(500L, policy.releaseRampMs)
+
+        assertEquals(start, policy.status(1, true, 500))
+        assertEquals(release, policy.status(7, true, 600))
+        assertEquals(300L, policy.releaseRampMs)
+        assertEquals(none, policy.check(true, 700))
     }
 
     @Test fun unknownReportsCanTriggerExpiryButCannotReenterAfterwards() {
@@ -128,5 +144,31 @@ class ConversationPolicyTest {
     @Test fun leaseMustHaveAPositiveBound() {
         assertFailsWith<IllegalArgumentException> { ConversationPolicy(maxHoldMs = 0) }
         assertFailsWith<IllegalArgumentException> { ConversationPolicy(maxHoldMs = -1) }
+    }
+
+    @Test fun dynamicTuningsAndVolumeCalibrationDriveEffectiveCurve() {
+        val policy = ConversationPolicy()
+        val custom = List(12) { idx ->
+            when (idx) {
+                0 -> ConversationTuning(0.55f, 420L)  // Start
+                4 -> ConversationTuning(1.0f, 650L)   // End1
+                else -> ConversationTuning(0.30f, 200L)
+            }
+        }
+        policy.applyTunings(custom)
+        assertEquals(start, policy.status(1, true, 100))
+        assertEquals(0.55f, policy.currentLevel, 0.001f)
+        assertEquals(420L, policy.currentRampMs)
+        assertEquals(release, policy.status(4, true, 200))
+        assertEquals(650L, policy.releaseRampMs)
+
+        // Volume = 0.5 -> Start duck level = 0.5*0.25 - 0.5 + 0.75 = 0.375f
+        policy.calibrateForVolume(0.5f)
+        assertEquals(start, policy.status(1, true, 300))
+        assertEquals(0.375f, policy.currentLevel, 0.001f)
+
+        policy.resetTunings()
+        assertEquals(release, policy.status(4, true, 400))
+        assertEquals(500L, policy.releaseRampMs)
     }
 }

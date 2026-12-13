@@ -7,6 +7,7 @@ package io.github.leset0ng.hyperpodsxl.protocol
 
 data class Battery(val component: Int, val level: Int?, val charging: Boolean, val connected: Boolean)
 data class ConnectedPeer(val mac: String, val info1: Int, val info2: Int)
+data class ConversationTuning(val duckLevel: Float, val rampMs: Long)
 sealed interface Event {
     data class Batteries(val values: List<Battery>) : Event
     data class Control(val id: Int, val value: List<Int>) : Event
@@ -19,6 +20,7 @@ sealed interface Event {
     data class CardStatus(val flags: List<Int>) : Event
     // Preserve firmware values. The controller decides which subtype/status is supported.
     data class Conversation(val subtype: Int, val status: Int) : Event
+    data class ConversationTunings(val size: Int, val tunings: List<ConversationTuning> = emptyList()) : Event
     // Keep the peer MAC out of data-class equality and toString() so logs never leak addresses.
     data class AudioSource(val state: Int) : Event {
         var mac: String = ""
@@ -94,6 +96,18 @@ object Aacp {
         // AACP header, opcode, a zero byte, then the payload length as UInt16LE and the payload.
         return header + byteArrayOf(0x4c, 0, payload.size.toByte(), (payload.size ushr 8).toByte()) + payload
     }
+    /** Notify accessory whether conversation awareness should pause (e.g., mic in use = reason 3). */
+    @JvmOverloads
+    fun conversationPause(paused: Boolean, reason: Int = 3): ByteArray {
+        val payload = byteArrayOf(3, if (paused) 1 else 0, reason.coerceIn(0, 255).toByte())
+        return header + byteArrayOf(0x4b, 0, payload.size.toByte(), 0) + payload
+    }
+    /** Request accessory conversation awareness session reset. */
+    @JvmOverloads
+    fun conversationReset(state: Int = 1): ByteArray {
+        val payload = byteArrayOf(5, state.coerceIn(0, 255).toByte())
+        return header + byteArrayOf(0x4b, 0, payload.size.toByte(), 0) + payload
+    }
     fun hasDataHeader(packet: ByteArray): Boolean =
         packet.size >= 6 && packet[0] == 4.toByte() && packet[1] == 0.toByte() &&
             packet[2] == 4.toByte() && packet[3] == 0.toByte()
@@ -150,9 +164,10 @@ object Aacp {
                 Event.Equalizer(packet.u(9),packet.u(10),packet.u(11),packet.u(12)) else null
             0x4e -> if(packet.size == 14) Event.CardStatus(packet.drop(6).map{it.toInt() and 255}) else null
             0x4b -> {
-                val length = audioFrameLength(packet) ?: return null
+                val length = conversationFrameLength(packet) ?: return null
                 if (length < 0 || packet.size != length) return null
                 if (length == 10) Event.Conversation(packet.u(8), packet.u(9))
+                else if (packet.u(8) == 2 && length >= 188) Event.ConversationTunings(length - 8, decodeConversationTunings(packet))
                 else Event.Unknown(opcode, packet.size)
             }
             0x0e -> if (packet.u(5) == 0 && packet.size == 13 && packet.u(12) in 0..2)
@@ -171,6 +186,40 @@ object Aacp {
         val size = packet.u(6) or (packet.u(7) shl 8)
         // Bound unknown variants so corrupt lengths cannot block the control/motion stream.
         return if (size in 1..64) 8 + size else -1
+    }
+
+    internal fun conversationFrameLength(packet: ByteArray): Int? {
+        if (packet.size < 8) return null
+        if (packet.u(5) != 0) return -1
+        val size = packet.u(6) or (packet.u(7) shl 8)
+        if (size in 1..64) return 8 + size
+        if (size in 180..512) {
+            if (packet.size < 9) return null
+            if (packet.u(8) == 2) return 8 + size
+        }
+        return -1
+    }
+
+    private fun decodeConversationTunings(packet: ByteArray): List<ConversationTuning> {
+        // Payload starts at offset 8; the 12 (duckLevel, rampSecs) float32LE pairs sit at payload + 84 (packet + 92).
+        val base = 92
+        if (packet.size < base + 96) return emptyList()
+        return List(12) { index ->
+            val offset = base + index * 8
+            val rawLevel = floatLe(packet, offset)
+            val rawRampSecs = floatLe(packet, offset + 4)
+            val duckLevel = if (rawLevel.isFinite()) rawLevel.coerceIn(0f, 1f) else 1f
+            val rampSecs = if (rawRampSecs.isFinite()) rawRampSecs.coerceIn(0f, 3f) else 0.3f
+            ConversationTuning(duckLevel, (rampSecs * 1000f).toLong())
+        }
+    }
+
+    private fun floatLe(packet: ByteArray, offset: Int): Float {
+        val bits = packet.u(offset) or
+            (packet.u(offset + 1) shl 8) or
+            (packet.u(offset + 2) shl 16) or
+            (packet.u(offset + 3) shl 24)
+        return Float.fromBits(bits)
     }
 
     private fun decodeAdaptiveVolume(packet: ByteArray): Event? {
@@ -383,7 +432,8 @@ class AacpFramer(private val acceptHandshake: Boolean = true) {
                 0x31 -> keyLength(pending) ?: break
                 0x63 -> 13
                 0x4e -> 14
-                0x4b, 0x4c -> Aacp.audioFrameLength(pending) ?: break
+                0x4b -> Aacp.conversationFrameLength(pending) ?: break
+                0x4c -> Aacp.audioFrameLength(pending) ?: break
                 0x0e -> 13
                 0x11 -> Aacp.smartRoutingFrameLength(pending) ?: break
                 0x2e -> Aacp.connectedDevicesFrameLength(pending) ?: break

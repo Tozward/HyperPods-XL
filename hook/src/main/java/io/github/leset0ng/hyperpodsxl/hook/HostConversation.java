@@ -7,12 +7,14 @@ import android.media.AudioDeviceCallback;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
 import android.media.AudioPlaybackConfiguration;
+import android.media.AudioRecordingConfiguration;
 import android.os.Binder;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.SystemClock;
+import io.github.leset0ng.hyperpodsxl.protocol.Aacp;
 import io.github.leset0ng.hyperpodsxl.protocol.ConversationAction;
 import io.github.leset0ng.hyperpodsxl.protocol.ConversationPolicy;
 import io.github.leset0ng.hyperpodsxl.protocol.Event;
@@ -40,9 +42,14 @@ final class HostConversation {
         void onConversationStatusChanged(int statusCode);
     }
 
+    interface Bridge {
+        boolean writeAacp(byte[] packet);
+    }
+
     private final SharedPreferences remotePrefs;
     private final AudioManager audio;
     private final Listener listener;
+    private final Bridge bridge;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final AudioAttributes attributes = new AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -68,6 +75,10 @@ final class HostConversation {
     private volatile boolean closed;
     private boolean playbackRegistered;
     private boolean devicesRegistered;
+    private boolean recordingRegistered;
+    private boolean micInUse;
+    private boolean sentPauseToAccessory;
+    private float lastCalibratedVolume = -1f;
 
     private final Runnable tickTask = this::tick;
     private final AudioManager.AudioPlaybackCallback playbackCallback = new AudioManager.AudioPlaybackCallback() {
@@ -79,11 +90,17 @@ final class HostConversation {
         @Override public void onAudioDevicesAdded(AudioDeviceInfo[] added) { refresh(); }
         @Override public void onAudioDevicesRemoved(AudioDeviceInfo[] removed) { refresh(); }
     };
+    private final AudioManager.AudioRecordingCallback recordingCallback = new AudioManager.AudioRecordingCallback() {
+        @Override public void onRecordingConfigChanged(List<AudioRecordingConfiguration> configs) {
+            updateMicInUse(configs != null && !configs.isEmpty());
+        }
+    };
 
-    HostConversation(Context context, SharedPreferences remotePrefs, Listener listener) {
+    HostConversation(Context context, SharedPreferences remotePrefs, Listener listener, Bridge bridge) {
         this.remotePrefs = remotePrefs;
         this.audio = context.getSystemService(AudioManager.class);
         this.listener = listener;
+        this.bridge = bridge;
         this.localOffRequested = remotePrefs != null && remotePrefs.getBoolean("conversation_off_requested", false);
         if (audio != null) {
             try {
@@ -97,6 +114,14 @@ final class HostConversation {
                 devicesRegistered = true;
             } catch (RuntimeException error) {
                 DiagnosticLog.w(TAG, "Host conversation device callback unavailable", error);
+            }
+            try {
+                audio.registerAudioRecordingCallback(recordingCallback, handler);
+                recordingRegistered = true;
+                List<AudioRecordingConfiguration> activeRecordings = audio.getActiveRecordingConfigurations();
+                micInUse = activeRecordings != null && !activeRecordings.isEmpty();
+            } catch (RuntimeException error) {
+                DiagnosticLog.w(TAG, "Host conversation recording callback unavailable", error);
             }
         }
         ReloadLifecycle.add(this::close);
@@ -115,6 +140,9 @@ final class HostConversation {
                 blockedUntilEnd = false;
                 conversationSetting = null;
                 conversationPending = false;
+                sentPauseToAccessory = false;
+                lastCalibratedVolume = -1f;
+                policy.resetTunings();
                 release("control disconnected");
                 return;
             }
@@ -122,6 +150,8 @@ final class HostConversation {
             connected = true;
             wear = null;
             blockedUntilEnd = false;
+            calibratePolicyVolume();
+            syncAccessoryPauseState();
             refresh();
         });
     }
@@ -142,6 +172,7 @@ final class HostConversation {
             if (!pending && Integer.valueOf(1).equals(first)) {
                 localOffRequested = false;
             }
+            syncAccessoryPauseState();
             refresh();
         });
     }
@@ -164,8 +195,19 @@ final class HostConversation {
             if (removed && policy.getActive()) {
                 blockedUntilEnd = true;
                 release("earbud removed");
+                sendResetToAccessory(1);
             }
             refresh();
+        });
+    }
+
+    void onConversationTunings(Event.ConversationTunings tunings) {
+        if (tunings == null) return;
+        onMain(() -> {
+            if (!connected || tunings.getTunings().isEmpty()) return;
+            policy.applyTunings(tunings.getTunings());
+            lastCalibratedVolume = -1f;
+            calibratePolicyVolume();
         });
     }
 
@@ -173,17 +215,25 @@ final class HostConversation {
         if (event == null) return;
         onMain(() -> {
             if (!connected || event.getSubtype() != 1) return;
+            calibratePolicyVolume();
             int rawStatus = event.getStatus();
-            boolean ended = rawStatus == 6 || rawStatus == 7 || rawStatus == 8 || rawStatus == 9;
+            boolean ended = rawStatus == 4 || (rawStatus >= 6 && rawStatus <= 11) || rawStatus == 15;
             if (ended) blockedUntilEnd = false;
             boolean allowed = isAvailable() && !blockedUntilEnd;
             long now = SystemClock.elapsedRealtime();
             ConversationAction action = policy.status(rawStatus, allowed, now);
             if (action == ConversationAction.START) {
-                acquire();
+                acquire(policy.getCurrentLevel(), policy.getCurrentRampMs());
+            } else if (action == ConversationAction.UPDATE) {
+                if (mediaPhase == MediaPhase.ACTIVE) {
+                    ConversationAudioHost audioHost = ConversationAudioHost.current();
+                    if (audioHost != null) {
+                        audioHost.updateLocal(localOwner, mediaSession, policy.getCurrentLevel(), policy.getCurrentRampMs());
+                    }
+                }
             } else if (action == ConversationAction.RELEASE) {
                 if (!ended) blockedUntilEnd = true;
-                release(ended ? "conversation ended" : "conversation stopped");
+                release(ended ? "conversation ended" : "conversation stopped", policy.getReleaseRampMs());
             } else if (!policy.getActive()) {
                 updateStatusFromState();
             }
@@ -191,9 +241,9 @@ final class HostConversation {
         });
     }
 
-    private void acquire() {
+    private void acquire(float initialGain, long initialRampMs) {
         if (mediaPhase != MediaPhase.IDLE) {
-            policy.cancel();
+            policy.cancel(300L);
             blockedUntilEnd = true;
             updateStatusFromState();
             return;
@@ -201,7 +251,7 @@ final class HostConversation {
         ConversationAudioHost audioHost = ConversationAudioHost.current();
         if (audioHost == null || !isAvailable()) {
             blockedUntilEnd = true;
-            release("unavailable");
+            release("unavailable", 300L);
             return;
         }
         long generation = ++mediaGeneration;
@@ -211,7 +261,7 @@ final class HostConversation {
         hostActive = false;
         updateStatusFromState();
 
-        audioHost.startLocal(address, requestedSession, localOwner, result -> onMain(() -> {
+        audioHost.startLocal(address, requestedSession, localOwner, initialGain, initialRampMs, result -> onMain(() -> {
             if (generation != mediaGeneration
                 || (mediaPhase != MediaPhase.STARTING && mediaPhase != MediaPhase.ACTIVE)) {
                 return;
@@ -220,18 +270,23 @@ final class HostConversation {
             boolean active = result != null && result.getBoolean("active", false);
             if (!ok || !active) {
                 blockedUntilEnd = true;
-                release("start failed");
+                release("start failed", 300L);
                 return;
             }
             hostActive = true;
             mediaPhase = MediaPhase.ACTIVE;
             if (!connected || !policy.getActive() || !isAvailable()) {
                 blockedUntilEnd = true;
-                release("condition lost");
+                release("condition lost", policy.getReleaseRampMs());
             } else if (policy.check(true, SystemClock.elapsedRealtime()) == ConversationAction.RELEASE) {
                 blockedUntilEnd = true;
-                release("safety timeout");
+                release("safety timeout", policy.getReleaseRampMs());
             } else {
+                float latestGain = policy.getCurrentLevel();
+                long latestRamp = policy.getCurrentRampMs();
+                if (Float.compare(latestGain, initialGain) != 0 || latestRamp != initialRampMs) {
+                    audioHost.updateLocal(localOwner, requestedSession, latestGain, latestRamp);
+                }
                 updateStatusFromState();
                 scheduleTick();
             }
@@ -240,6 +295,7 @@ final class HostConversation {
 
     private void refresh() {
         if (closed) return;
+        calibratePolicyVolume();
         boolean available = isAvailable();
         if (policy.check(available, SystemClock.elapsedRealtime()) == ConversationAction.RELEASE) {
             blockedUntilEnd = true;
@@ -263,7 +319,11 @@ final class HostConversation {
     }
 
     private void release(String reason) {
-        policy.cancel();
+        release(reason, policy.getReleaseRampMs());
+    }
+
+    private void release(String reason, long releaseRampMs) {
+        policy.cancel(releaseRampMs);
         handler.removeCallbacks(tickTask);
         if (mediaPhase == MediaPhase.IDLE) {
             updateStatusFromState();
@@ -285,7 +345,7 @@ final class HostConversation {
             updateStatusFromState();
             return;
         }
-        audioHost.stopLocal(localOwner, sessionToStop, result -> onMain(() -> {
+        audioHost.stopLocal(localOwner, sessionToStop, releaseRampMs, result -> onMain(() -> {
             if (generation != mediaGeneration || mediaPhase != MediaPhase.STOPPING) return;
             boolean ok = result != null && result.getBoolean("ok", false)
                 && result.getBoolean("stopConfirmed", false);
@@ -303,7 +363,7 @@ final class HostConversation {
     }
 
     private boolean isAvailable() {
-        if (!connected || localOffRequested || conversationPending) return false;
+        if (!connected || localOffRequested || conversationPending || micInUse) return false;
         if (conversationSetting == null || conversationSetting != 1) return false;
         if (wear == null || wear.getInEarCount() == 0) return false;
         if (audio == null || audio.getMode() != AudioManager.MODE_NORMAL) return false;
@@ -355,6 +415,50 @@ final class HostConversation {
         });
     }
 
+    private void calibratePolicyVolume() {
+        if (audio == null) return;
+        try {
+            int max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+            if (max <= 0) return;
+            int cur = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
+            float ratio = Math.max(0f, Math.min(1f, (float) cur / max));
+            if (Float.compare(ratio, lastCalibratedVolume) != 0) {
+                lastCalibratedVolume = ratio;
+                policy.calibrateForVolume(ratio);
+            }
+        } catch (RuntimeException ignored) {}
+    }
+
+    private void updateMicInUse(boolean active) {
+        onMain(() -> {
+            if (micInUse == active) return;
+            micInUse = active;
+            syncAccessoryPauseState();
+            if (micInUse && policy.getActive()) {
+                blockedUntilEnd = true;
+                release("microphone in use");
+            } else {
+                refresh();
+            }
+        });
+    }
+
+    private void syncAccessoryPauseState() {
+        if (!connected || bridge == null || Integer.valueOf(1) != conversationSetting || localOffRequested) {
+            return;
+        }
+        boolean shouldPause = micInUse;
+        if (sentPauseToAccessory == shouldPause) return;
+        if (bridge.writeAacp(Aacp.INSTANCE.conversationPause(shouldPause, shouldPause ? 3 : 0))) {
+            sentPauseToAccessory = shouldPause;
+        }
+    }
+
+    private void sendResetToAccessory(int state) {
+        if (!connected || bridge == null) return;
+        bridge.writeAacp(Aacp.INSTANCE.conversationReset(state));
+    }
+
     private void close() {
         closed = true;
         handler.removeCallbacksAndMessages(null);
@@ -370,6 +474,10 @@ final class HostConversation {
             }
             if (devicesRegistered) {
                 try { audio.unregisterAudioDeviceCallback(deviceCallback); }
+                catch (RuntimeException ignored) {}
+            }
+            if (recordingRegistered) {
+                try { audio.unregisterAudioRecordingCallback(recordingCallback); }
                 catch (RuntimeException ignored) {}
             }
         }

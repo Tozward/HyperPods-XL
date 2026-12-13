@@ -181,7 +181,9 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
         }
         host.spatialClient = SpatialBridgeClient.install(context);
         host.earDetection = new HostEarDetection(context, preferences, ignored -> host.publish());
-        host.conversation = new HostConversation(context, preferences, ignored -> host.publish());
+        host.conversation = new HostConversation(context, preferences,
+            ignored -> host.publish(),
+            packet -> host.controlSession != null && host.controlSession.writeRawPacket(packet));
         host.controlSession = new HostControlSession(context, preferences, host.address, host.nativeAacp,
             host.spatialClient, host.wakePolicy,
             new HostControlSession.Listener() {
@@ -255,6 +257,10 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
 
                 @Override public void onConversationEvent(Event.Conversation conv) {
                     if (host.conversation != null) host.conversation.onConversationEvent(conv);
+                }
+
+                @Override public void onConversationTunings(Event.ConversationTunings tunings) {
+                    if (host.conversation != null) host.conversation.onConversationTunings(tunings);
                 }
 
                 @Override public void onControlSetting(int id, int[] values, boolean pending) {

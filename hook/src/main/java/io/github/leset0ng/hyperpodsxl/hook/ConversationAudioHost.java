@@ -31,12 +31,12 @@ import java.util.function.Consumer;
 /** Owns only its own bounded volume envelopes on the bound earbud's media players. */
 final class ConversationAudioHost {
     private static final String TAG = "HyperPods-Conversation";
-    private static final int CMD_START = 1, CMD_KEEPALIVE = 2, CMD_STOP = 3, CMD_QUERY = 4;
+    private static final int CMD_START = 1, CMD_KEEPALIVE = 2, CMD_STOP = 3, CMD_QUERY = 4, CMD_UPDATE = 5;
     // Separate from framework duck/fade/mute IDs 1..4 and normal player-allocated IDs.
     private static final int SHAPER_ID = 0x48505843;
     private static final long MAX_SESSION_MS = 60_000, HEARTBEAT_MS = 1_500;
-    private static final long SCAN_MS = 250, ATTACK_MS = 200, RELEASE_MS = 300;
-    private static final float GAIN = 0.25f;
+    private static final long SCAN_MS = 250, ATTACK_MS = 300, RELEASE_MS = 300;
+    private static final float GAIN = 0.40f;
     private static volatile ConversationAudioHost installed;
 
     private final SharedPreferences preferences;
@@ -54,6 +54,9 @@ final class ConversationAudioHost {
     private IBinder owner;
     private IBinder.DeathRecipient death;
     private long session, generation, deadline, lastHeartbeat, lastCaptured, lastStartCaptured;
+    private float targetGain = GAIN;
+    private long rampMs = ATTACK_MS;
+    private long releaseMs = RELEASE_MS;
     private String address = "";
     private String status;
     private Runnable watchdog;
@@ -95,6 +98,11 @@ final class ConversationAudioHost {
     }
 
     void startLocal(String targetAddress, long requestedSession, IBinder token, Consumer<Bundle> callback) {
+        startLocal(targetAddress, requestedSession, token, GAIN, ATTACK_MS, callback);
+    }
+
+    void startLocal(String targetAddress, long requestedSession, IBinder token,
+            float initialGain, long initialRampMs, Consumer<Bundle> callback) {
         if (closed || !ReloadLifecycle.isActive()) {
             if (callback != null) callback.accept(result(false, HookStrings.get(context, R.string.hook_media_bridge_updated)));
             return;
@@ -103,6 +111,8 @@ final class ConversationAudioHost {
         request.putString("address", targetAddress);
         request.putLong("session", requestedSession);
         request.putLong("captured", SystemClock.elapsedRealtime());
+        request.putFloat("gain", clampGain(initialGain));
+        request.putLong("rampMs", clampRamp(initialRampMs, ATTACK_MS));
         request.putBinder("client", token);
         handler.post(() -> {
             Bundle reply;
@@ -112,6 +122,20 @@ final class ConversationAudioHost {
                 reply = result(false, HookStrings.get(context, R.string.hook_media_bridge_request_failed) + reason(error).getClass().getSimpleName());
             }
             if (callback != null) callback.accept(reply);
+        });
+    }
+
+    void updateLocal(IBinder token, long requestedSession, float nextGain, long nextRampMs) {
+        if (closed || !ReloadLifecycle.isActive()) return;
+        Bundle request = new Bundle();
+        request.putLong("session", requestedSession);
+        request.putLong("captured", SystemClock.elapsedRealtime());
+        request.putFloat("gain", clampGain(nextGain));
+        request.putLong("rampMs", clampRamp(nextRampMs, ATTACK_MS));
+        request.putBinder("client", token);
+        handler.post(() -> {
+            try { execute(CMD_UPDATE, request); }
+            catch (Exception | LinkageError ignored) {}
         });
     }
 
@@ -128,8 +152,13 @@ final class ConversationAudioHost {
     }
 
     void stopLocal(IBinder token, long requestedSession, Consumer<Bundle> callback) {
+        stopLocal(token, requestedSession, RELEASE_MS, callback);
+    }
+
+    void stopLocal(IBinder token, long requestedSession, long nextReleaseMs, Consumer<Bundle> callback) {
         Bundle request = new Bundle();
         request.putLong("session", requestedSession);
+        request.putLong("releaseMs", clampRamp(nextReleaseMs, RELEASE_MS));
         request.putBinder("client", token);
         handler.post(() -> {
             Bundle reply;
@@ -139,6 +168,16 @@ final class ConversationAudioHost {
             }
             if (callback != null) callback.accept(reply);
         });
+    }
+
+    private static float clampGain(float gain) {
+        if (Float.isNaN(gain)) return GAIN;
+        return Math.max(0.05f, Math.min(1.0f, gain));
+    }
+
+    private static long clampRamp(long durationMs, long fallback) {
+        if (durationMs <= 0) return fallback;
+        return Math.min(durationMs, 10_000L);
     }
 
     private boolean active() { return owner != null; }
@@ -224,12 +263,13 @@ final class ConversationAudioHost {
         if (code == CMD_STOP) {
             if (!active()) return stopResult(true, HookStrings.get(context, R.string.hook_session_ended));
             if (!matches(token, requestedSession)) return result(false, HookStrings.get(context, R.string.hook_old_stop_ignored));
+            releaseMs = clampRamp(request.getLong("releaseMs", RELEASE_MS), RELEASE_MS);
             stop(HookStrings.get(context, R.string.hook_media_restore_submitted));
             return stopResult(true, status);
         }
         if (unavailable != null) return result(false, unavailable);
         if (code == CMD_QUERY) return result(true, status);
-        if (code != CMD_START && code != CMD_KEEPALIVE) {
+        if (code != CMD_START && code != CMD_KEEPALIVE && code != CMD_UPDATE) {
             return result(false, HookStrings.get(context, R.string.hook_unknown_bridge_command));
         }
         long now = SystemClock.elapsedRealtime();
@@ -246,6 +286,17 @@ final class ConversationAudioHost {
                 lastCaptured = captured;
                 lastHeartbeat = now;
             }
+            scan(generation);
+            return result(active(), status);
+        }
+        if (code == CMD_UPDATE) {
+            if (!matches(token, requestedSession)) return result(false, HookStrings.get(context, R.string.hook_attenuation_session_ended));
+            if (captured > lastCaptured) {
+                lastCaptured = captured;
+                lastHeartbeat = now;
+            }
+            targetGain = clampGain(request.getFloat("gain", targetGain));
+            rampMs = clampRamp(request.getLong("rampMs", rampMs), ATTACK_MS);
             scan(generation);
             return result(active(), status);
         }
@@ -266,6 +317,9 @@ final class ConversationAudioHost {
         session = requestedSession;
         address = requestedAddress;
         owner = token;
+        targetGain = clampGain(request.getFloat("gain", GAIN));
+        rampMs = clampRamp(request.getLong("rampMs", ATTACK_MS), ATTACK_MS);
+        releaseMs = RELEASE_MS;
         lastStartCaptured = lastCaptured = captured;
         lastHeartbeat = now;
         deadline = now + MAX_SESSION_MS;
@@ -333,7 +387,8 @@ final class ConversationAudioHost {
             boolean allMatch = true;
             for (Object value : devices) {
                 AudioDeviceInfo device = (AudioDeviceInfo) value;
-                if (device.getType() != AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+                int devType = device.getType();
+                if ((devType != AudioDeviceInfo.TYPE_BLUETOOTH_A2DP && devType != AudioDeviceInfo.TYPE_BLE_HEADSET)
                         || !target.equalsIgnoreCase(device.getAddress())) { allMatch = false; break; }
             }
             if (!allMatch) continue;
@@ -353,18 +408,38 @@ final class ConversationAudioHost {
         for (Candidate candidate : selected.values()) {
             Track previous = tracks.get(candidate.id);
             if (previous != null && !previous.releasing && previous.generation == generation
-                    && previous.uid == candidate.uid) continue;
+                    && previous.uid == candidate.uid && Float.compare(previous.appliedGain, targetGain) == 0) continue;
             long remaining = deadline - SystemClock.elapsedRealtime();
-            if (remaining <= ATTACK_MS + RELEASE_MS + SCAN_MS) continue;
-            VolumeShaper.Configuration shape = api.envelope(remaining,
-                    new float[]{0f, (float) ATTACK_MS / remaining, 1f - (float) RELEASE_MS / remaining, 1f},
-                    new float[]{1f, GAIN, GAIN, 1f});
+            if (remaining <= RELEASE_MS + SCAN_MS) continue;
+            float fromGain = (previous != null && !previous.releasing && previous.generation == generation)
+                    ? previous.appliedGain : 1f;
+            long effectiveRamp = Math.min(rampMs, Math.max(10L, remaining - RELEASE_MS - 50L));
+            float t1 = Math.min(0.95f, Math.max(0.001f, (float) effectiveRamp / remaining));
+            float t2 = Math.max(t1 + 0.001f, 1f - (float) RELEASE_MS / remaining);
+            if (t2 >= 1f) continue;
+            float[] curveTimes;
+            float[] curveVolumes;
+            if (t1 >= 0.006f) {
+                curveTimes = new float[]{0f, t1 * 0.35f, t1 * 0.70f, t1, t2, 1f};
+                curveVolumes = new float[]{
+                        fromGain,
+                        smoothLerp(fromGain, targetGain, 0.35f),
+                        smoothLerp(fromGain, targetGain, 0.70f),
+                        targetGain,
+                        targetGain,
+                        1f
+                };
+            } else {
+                curveTimes = new float[]{0f, t1, t2, 1f};
+                curveVolumes = new float[]{fromGain, targetGain, targetGain, 1f};
+            }
+            VolumeShaper.Configuration shape = api.envelope(remaining, curveTimes, curveVolumes);
             // JOIN rescales a non-monotonic 1 -> gain -> 1 curve and can deepen its duck.
-            // A new session replaces that same ID without JOIN; recovery below is a monotonic JOIN.
+            // A new session or stage update replaces that same ID without JOIN; recovery below is a monotonic JOIN.
             VolumeShaper.Operation operation = previous == null ? VolumeShaper.Operation.PLAY : api.replace(false);
             api.apply.invoke(candidate.proxy, shape, operation);
             // IPlayer is one-way. This records submission, not a confirmed acoustic result.
-            tracks.put(candidate.id, new Track(candidate, generation, deadline));
+            tracks.put(candidate.id, new Track(candidate, generation, deadline, targetGain));
         }
     }
 
@@ -387,16 +462,24 @@ final class ConversationAudioHost {
     private void release(Track track) {
         if (track.releasing) return;
         track.releasing = true;
+        long duration = releaseMs;
         try {
             // Joining starts from the current envelope gain and leaves player/stream volume intact.
-            api.apply.invoke(track.proxy, api.envelope(RELEASE_MS, new float[]{0f, 1f}, new float[]{GAIN, 1f}),
+            api.apply.invoke(track.proxy, api.envelope(duration,
+                    new float[]{0f, 0.3f, 0.65f, 1f},
+                    new float[]{
+                            track.appliedGain,
+                            smoothLerp(track.appliedGain, 1f, 0.3f),
+                            smoothLerp(track.appliedGain, 1f, 0.65f),
+                            1f
+                    }),
                     api.replace());
         } catch (Exception | LinkageError error) {
             DiagnosticLog.w(TAG, "Release envelope submission failed; trying own-envelope termination", reason(error));
             terminate(track);
             return;
         }
-        handler.postDelayed(() -> terminate(track), RELEASE_MS + 50);
+        handler.postDelayed(() -> terminate(track), duration + 50);
     }
 
     private void terminate(Track track) {
@@ -425,6 +508,11 @@ final class ConversationAudioHost {
         }
     }
 
+    private static float smoothLerp(float start, float end, float u) {
+        float eased = u * u * (3f - 2f * u);
+        return start + (end - start) * eased;
+    }
+
     private int submittedCount() {
         int count = 0;
         for (Track track : tracks.values()) if (!track.releasing && track.generation == generation) count++;
@@ -449,8 +537,8 @@ final class ConversationAudioHost {
                 : HookStrings.get(context, R.string.hook_restore_unconfirmed_prefix) + failures + HookStrings.get(context, R.string.hook_restore_unconfirmed_tracks));
         result.putInt("recoveryFailures", failures);
         result.putLong("session", session);
-        result.putLong("attackMs", ATTACK_MS);
-        result.putLong("releaseMs", RELEASE_MS);
+        result.putLong("attackMs", rampMs);
+        result.putLong("releaseMs", releaseMs);
         return result;
     }
 
@@ -467,11 +555,13 @@ final class ConversationAudioHost {
     private static final class Track extends Candidate {
         final long generation;
         final long expiresAt;
+        final float appliedGain;
         boolean releasing, recoveryFailed;
-        Track(Candidate candidate, long generation, long expiresAt) {
+        Track(Candidate candidate, long generation, long expiresAt, float appliedGain) {
             super(candidate.id, candidate.uid, candidate.proxy);
             this.generation = generation;
             this.expiresAt = expiresAt;
+            this.appliedGain = appliedGain;
         }
     }
 

@@ -74,6 +74,7 @@ final class HostControlSession {
         void onConnectionChanged(boolean connected, boolean forReadback);
         void onWearing(String address, Event.Wearing wearing);
         void onConversationEvent(Event.Conversation conversation);
+        void onConversationTunings(Event.ConversationTunings tunings);
         void onControlSetting(int id, int[] values, boolean pending);
         void onControlEvent(Event.Control control);
         void onConnectedDevices(Event.ConnectedDevices devices);
@@ -1069,6 +1070,10 @@ final class HostControlSession {
 
         if (event instanceof Event.Conversation conv) {
             listener.onConversationEvent(conv);
+            return false;
+        }
+        if (event instanceof Event.ConversationTunings tunings) {
+            listener.onConversationTunings(tunings);
             return false;
         }
 

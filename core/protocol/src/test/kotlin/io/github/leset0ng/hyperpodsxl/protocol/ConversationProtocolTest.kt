@@ -152,4 +152,45 @@ class ConversationProtocolTest {
         assertEquals(Event.Control(0x28, listOf(1, 0, 0, 0)), Aacp.decode(frames[5]))
         assertEquals(Event.AudioSource(0), Aacp.decode(frames[6]))
     }
+
+    @Test fun tuningsReportSubtypeTwoWith180BytesFramesAndDecodesCleanly() {
+        val payloadSize = 180
+        val payload = ByteArray(payloadSize).also { it[0] = 2 }
+        fun putFloatLe(offset: Int, value: Float) {
+            val bits = value.toBits()
+            payload[offset] = (bits and 0xff).toByte()
+            payload[offset + 1] = ((bits ushr 8) and 0xff).toByte()
+            payload[offset + 2] = ((bits ushr 16) and 0xff).toByte()
+            payload[offset + 3] = ((bits ushr 24) and 0xff).toByte()
+        }
+        putFloatLe(84, 0.35f)
+        putFloatLe(88, 0.25f)
+        putFloatLe(92, 1.5f) // clamped to 1.0f
+        putFloatLe(96, 5.0f) // clamped to 3.0f
+
+        val tunings = Aacp.header + byteArrayOf(0x4b, 0, (payloadSize and 0xff).toByte(), (payloadSize ushr 8).toByte()) + payload
+        val followUp = report(status = 1)
+        val framer = AacpFramer()
+        assertTrue(framer.feed(tunings.copyOf(8)).isEmpty())
+        assertTrue(framer.feed(tunings.copyOfRange(8, 12)).isEmpty())
+        val frames = framer.feed(tunings.copyOfRange(12, tunings.size) + followUp)
+        assertEquals(2, frames.size)
+        val decoded = Aacp.decode(frames[0]) as Event.ConversationTunings
+        assertEquals(180, decoded.size)
+        assertEquals(12, decoded.tunings.size)
+        assertEquals(0.35f, decoded.tunings[0].duckLevel, 0.001f)
+        assertEquals(250L, decoded.tunings[0].rampMs)
+        assertEquals(1.0f, decoded.tunings[1].duckLevel, 0.001f)
+        assertEquals(3000L, decoded.tunings[1].rampMs)
+        assertEquals(Event.Conversation(1, 1), Aacp.decode(frames[1]))
+    }
+
+    @Test fun conversationPauseAndResetFramesEncodeExpectedBytes() {
+        val pause = Aacp.conversationPause(true, 3)
+        assertTrue(pause.contentEquals(Aacp.header + byteArrayOf(0x4b, 0, 3, 0, 3, 1, 3)))
+        val unpause = Aacp.conversationPause(false, 0)
+        assertTrue(unpause.contentEquals(Aacp.header + byteArrayOf(0x4b, 0, 3, 0, 3, 0, 0)))
+        val reset = Aacp.conversationReset(1)
+        assertTrue(reset.contentEquals(Aacp.header + byteArrayOf(0x4b, 0, 2, 0, 5, 1)))
+    }
 }
