@@ -31,12 +31,21 @@ final class TakeoverPlaybackEvaluator {
     }
 
     boolean hasTakeoverPlayback(List<AudioPlaybackConfiguration> configs, AudioManager manager, int systemUiUid) {
-        if (configs == null || configs.isEmpty()) return false;
+        return evaluatePlaybackScore(configs, manager, systemUiUid) >= BluetoothAudioWire.SCORE_HIJACK_MIN;
+    }
+
+    int evaluatePlaybackScore(List<AudioPlaybackConfiguration> configs, AudioManager manager, int systemUiUid) {
+        int best = manager != null
+            ? BluetoothAudioWire.audioScoreForMode(manager.getMode())
+            : BluetoothAudioWire.SCORE_IDLE;
+        if (configs == null || configs.isEmpty()) return best;
         Boolean cachedMusicActive = null;
         for (AudioPlaybackConfiguration config : configs) {
             if (config == null) continue;
             AudioAttributes attrs = config.getAudioAttributes();
-            if (attrs == null || !BluetoothAudioWire.isTakeoverAudioUsage(attrs.getUsage())) continue;
+            if (attrs == null) continue;
+            int usage = attrs.getUsage();
+            if (BluetoothAudioWire.audioScoreForUsage(usage) < BluetoothAudioWire.SCORE_HIJACK_MIN) continue;
 
             int clientUid = invokeInt(clientUidMethod, config, -1);
             boolean active;
@@ -52,12 +61,11 @@ final class TakeoverPlaybackEvaluator {
                 cachedMusicActive = manager != null && manager.isMusicActive();
             }
             boolean musicActive = Boolean.TRUE.equals(cachedMusicActive);
-            if (BluetoothAudioWire.isTakeoverPlaybackActive(
-                    active, playerState, mutedBy, clientUid, systemUiUid, attrs.getUsage(), musicActive)) {
-                return true;
-            }
+            int score = BluetoothAudioWire.playbackAudioScore(
+                active, playerState, mutedBy, clientUid, systemUiUid, usage, musicActive);
+            if (score > best) best = score;
         }
-        return false;
+        return best;
     }
 
     private static Method optionalMethod(String name) {

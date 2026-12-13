@@ -13,6 +13,7 @@ import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
+import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
@@ -106,7 +107,7 @@ final class HostSmartRouting {
     private long takeOverGraceUntil;
     private long disconnectPendingUntil;
     private boolean mutedForTakeOver;
-    private boolean hostMusicActive;
+    private int hostAudioScore = SmartRoutingCodec.SCORE_IDLE;
     private PendingWake pendingWake;
     private Proximity latestProximity;
     private long latestProximityAt;
@@ -189,6 +190,19 @@ final class HostSmartRouting {
         return SmartRoutingCodec.INSTANCE.isValidMac(fallback == null ? "" : fallback) ? fallback : "";
     }
 
+    private String localDeviceName() {
+        BluetoothManager manager = context.getSystemService(BluetoothManager.class);
+        BluetoothAdapter adapter = manager == null ? null : manager.getAdapter();
+        if (adapter != null) {
+            try {
+                String name = adapter.getName();
+                if (name != null && !name.trim().isEmpty()) return name.trim();
+            } catch (RuntimeException ignored) {}
+        }
+        String model = Build.MODEL;
+        return (model != null && !model.trim().isEmpty()) ? model.trim() : "Android";
+    }
+
     boolean isYieldedToPeer() {
         return policy.snapshot(localBluetoothMac()).getYieldedToPeer();
     }
@@ -237,6 +251,14 @@ final class HostSmartRouting {
             if (!forReadback) {
                 ownsSeen = false;
                 peersSeen = false;
+                boolean streaming = hostAudioScore >= SmartRoutingCodec.SCORE_HIJACK_MIN;
+                policy.onLocalAudioScoreChanged(
+                    localBluetoothMac(),
+                    hostAudioScore,
+                    streaming,
+                    localDeviceName(),
+                    streaming ? "android.media" : "NA"
+                );
             }
             lastKnownOutOfEar = false;
             screenOnPreWarmUntil = 0L;
@@ -346,7 +368,7 @@ final class HostSmartRouting {
         onMain(() -> {
             if (!isActive()) return;
             String selfMac = localBluetoothMac();
-            List<SmartRoutingAction> actions = policy.onConnectedDevices(selfMac, event);
+            List<SmartRoutingAction> actions = policy.onConnectedDevices(selfMac, event, localDeviceName());
             peersSeen = true;
             bridge.onSmartRoutingStateChanged();
             dispatch(actions);
@@ -467,7 +489,8 @@ final class HostSmartRouting {
                 return;
             }
             if (!manual && !reverse && !isReadyForAutoTakeOver()) return;
-            List<SmartRoutingAction> actions = policy.requestTakeOver(selfMac, manual, reverse, localAudio);
+            List<SmartRoutingAction> actions = policy.requestTakeOver(
+                selfMac, manual, reverse, localAudio, hostAudioScore, localDeviceName());
             bridge.onSmartRoutingStateChanged();
             if (!actions.isEmpty()) {
                 synchronized (wakePolicy) { wakePolicy.onReclaimedOrAudioConnected(); }
@@ -482,26 +505,67 @@ final class HostSmartRouting {
         });
     }
 
-    void onHostAudioActivity(boolean musicActive, boolean enteringCall) {
+    void syncInitialAudioScore(int audioScore) {
         onMain(() -> {
-            hostMusicActive = musicActive;
+            hostAudioScore = Math.max(audioScore, SmartRoutingCodec.SCORE_IDLE);
+            boolean streaming = hostAudioScore >= SmartRoutingCodec.SCORE_HIJACK_MIN;
+            List<SmartRoutingAction> actions = policy.onLocalAudioScoreChanged(
+                localBluetoothMac(),
+                hostAudioScore,
+                streaming,
+                localDeviceName(),
+                streaming ? "android.media" : "NA"
+            );
+            if (isActive() && !actions.isEmpty()) {
+                dispatch(actions);
+            }
+        });
+    }
+
+    void onHostAudioActivity(int audioScore, boolean enteringCall) {
+        onMain(() -> {
+            int normalizedScore = Math.max(audioScore, SmartRoutingCodec.SCORE_IDLE);
+            hostAudioScore = normalizedScore;
+            boolean streaming = normalizedScore >= SmartRoutingCodec.SCORE_HIJACK_MIN;
+            if (isActive()) {
+                List<SmartRoutingAction> scoreUpdates = policy.onLocalAudioScoreChanged(
+                    localBluetoothMac(),
+                    normalizedScore,
+                    streaming,
+                    localDeviceName(),
+                    streaming ? "android.media" : "NA"
+                );
+                if (!scoreUpdates.isEmpty()) {
+                    dispatch(scoreUpdates);
+                }
+            }
             if (!canOperate()) return;
+            boolean highPriorityCallOrRing = enteringCall || normalizedScore >= SmartRoutingCodec.SCORE_RINGTONE;
+            boolean playbackEligible = isPlaybackTakeOverEligible(normalizedScore);
             long now = SystemClock.elapsedRealtime();
             HeadsetPresence presence = currentPresence(now);
             PlaybackWakeDecision decision;
             synchronized (wakePolicy) {
                 decision = wakePolicy.evaluatePlaybackActivity(
-                    musicActive, enteringCall, presence, bridge.isControlConnected(), now);
+                    playbackEligible, highPriorityCallOrRing, presence, bridge.isControlConnected(), now);
             }
             if (decision instanceof PlaybackWakeDecision.None) {
-                if (!musicActive) main.removeCallbacks(playbackDebounceRunnable);
+                if (!playbackEligible) main.removeCallbacks(playbackDebounceRunnable);
             } else if (decision instanceof PlaybackWakeDecision.DebounceWait wait) {
                 main.removeCallbacks(playbackDebounceRunnable);
                 main.postDelayed(playbackDebounceRunnable, wait.getDelayMs());
             } else if (decision instanceof PlaybackWakeDecision.WakeTakeOver) {
-                triggerAutoTakeOver(enteringCall);
+                triggerAutoTakeOver(highPriorityCallOrRing);
             }
         });
+    }
+
+    private boolean isPlaybackTakeOverEligible(int audioScore) {
+        if (audioScore >= SmartRoutingCodec.SCORE_MEDIA) return true;
+        if (audioScore >= SmartRoutingCodec.SCORE_HIJACK_MIN && bridge.isControlConnected()) {
+            return policy.activeRemoteScore(localBluetoothMac()) <= SmartRoutingCodec.SCORE_IDLE;
+        }
+        return false;
     }
 
     private void onAudioRouteConnected() {
@@ -566,7 +630,7 @@ final class HostSmartRouting {
     }
 
     private void evaluateDebouncedPlayback() {
-        if (closed || !hostMusicActive || !canOperate()) return;
+        if (closed || !isPlaybackTakeOverEligible(hostAudioScore) || !canOperate()) return;
         long now = SystemClock.elapsedRealtime();
         HeadsetPresence presence = currentPresence(now);
         PlaybackWakeDecision decision;
@@ -591,7 +655,7 @@ final class HostSmartRouting {
     }
 
     private void retryPendingPlayback() {
-        if (closed || !hostMusicActive || !canOperate()) return;
+        if (closed || !isPlaybackTakeOverEligible(hostAudioScore) || !canOperate()) return;
         if (SystemClock.elapsedRealtime() < yieldCooldownUntil) return;
         long now = SystemClock.elapsedRealtime();
         HeadsetPresence presence = currentPresence(now);
@@ -636,14 +700,21 @@ final class HostSmartRouting {
         clearPendingWake();
         if (!bridge.isControlConnected() || !canOperate()) return;
         String selfMac = localBluetoothMac();
-        if (!pending.manual() && !pending.reverse() && policy.isRemoteCallActive(selfMac)) {
-            synchronized (wakePolicy) { wakePolicy.onYielded(SystemClock.elapsedRealtime()); }
-            String addr = bridge.boundAddress();
-            ioHandler.post(() -> {
-                if (spatialClient != null) spatialClient.setAudioGate(addr, AudioGateMode.BLOCK_YIELDED);
-            });
-            scheduleStandbyRetirementCheck();
-            return;
+        if (!pending.manual() && !pending.reverse()) {
+            int remoteScore = policy.activeRemoteScore(selfMac);
+            boolean ambiguousCall = hostAudioScore == SmartRoutingCodec.SCORE_CALL
+                && remoteScore == SmartRoutingCodec.SCORE_CALL;
+            if (hostAudioScore < SmartRoutingCodec.SCORE_HIJACK_MIN
+                    || hostAudioScore < remoteScore
+                    || ambiguousCall) {
+                synchronized (wakePolicy) { wakePolicy.onYielded(SystemClock.elapsedRealtime()); }
+                String addr = bridge.boundAddress();
+                ioHandler.post(() -> {
+                    if (spatialClient != null) spatialClient.setAudioGate(addr, AudioGateMode.BLOCK_YIELDED);
+                });
+                scheduleStandbyRetirementCheck();
+                return;
+            }
         }
         takeOver(pending.manual(), pending.reverse());
     }

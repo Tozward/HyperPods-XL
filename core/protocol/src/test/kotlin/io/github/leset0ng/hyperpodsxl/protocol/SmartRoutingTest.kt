@@ -297,4 +297,165 @@ class SmartRoutingTest {
         val manualActions = policy.requestTakeOver(selfMac, manual = true, localAudioConnected = false)
         assertTrue(manualActions.any { it is SmartRoutingAction.ConnectAudio })
     }
+
+    @Test
+    fun mediaInfoEncodesLowercaseAppleKeysAndDynamicScoresRoundTrip() {
+        for ((score, streaming) in listOf(
+            SmartRoutingCodec.SCORE_IDLE to false,
+            SmartRoutingCodec.SCORE_NOTICE to true,
+            SmartRoutingCodec.SCORE_MEDIA to true,
+            SmartRoutingCodec.SCORE_RINGTONE to true,
+            SmartRoutingCodec.SCORE_CALL to true,
+            SmartRoutingCodec.SCORE_EMERGENCY to true,
+        )) {
+            val packet = SmartRoutingCodec.mediaInfo(
+                selfMac = selfMac,
+                targetMac = peerMac,
+                streaming = streaming,
+                deviceName = "Pixel 9",
+                audioScore = score,
+            )
+            val text = packet.copyOfRange(14, packet.size).toString(Charsets.ISO_8859_1)
+            assertTrue("Expected lowercase playingApp", "playingApp" in text)
+            assertTrue("Expected lowercase hostStreamingState", "hostStreamingState" in text)
+            assertTrue("Expected streaming value", (if (streaming) "YES" else "NO") in text)
+
+            // Re-frame as incoming 0x11 packet to verify OPACK decoder extracts category and btName.
+            val incoming = packet.copyOf()
+            incoming[4] = 0x11
+            val decoded = Aacp.decode(incoming) as? Event.SmartRouting
+            assertNotNull(decoded)
+            assertEquals(score, decoded!!.otherDeviceAudioCategory)
+            assertEquals("Pixel 9", decoded.deviceHint)
+        }
+    }
+
+    @Test
+    fun localAudioScoreChangesBroadcastRealTimeCategoryToPeers() {
+        val policy = SmartRoutingPolicy()
+
+        // Playing music before peer appears -> peer registration immediately advertises 301 + YES.
+        assertTrue(policy.onLocalAudioScoreChanged(selfMac, SmartRoutingCodec.SCORE_MEDIA, streaming = true).isEmpty())
+        val join = policy.onConnectedDevices(
+            selfMac,
+            Event.ConnectedDevices(listOf(ConnectedPeer(selfMac, 0, 0), ConnectedPeer(peerMac, 1, 0))),
+            deviceName = "Xiaomi 15",
+        )
+        val joinSend = join.filterIsInstance<SmartRoutingAction.Send>().single()
+        val mediaFrame = joinSend.packets[0].copyOf().also { it[4] = 0x11 }
+        val decodedJoin = Aacp.decode(mediaFrame) as Event.SmartRouting
+        assertEquals(SmartRoutingCodec.SCORE_MEDIA, decodedJoin.otherDeviceAudioCategory)
+        assertEquals("Xiaomi 15", decodedJoin.deviceHint)
+
+        // Duplicate score emits no redundant traffic.
+        assertTrue(policy.onLocalAudioScoreChanged(selfMac, SmartRoutingCodec.SCORE_MEDIA, streaming = true).isEmpty())
+
+        // Entering call broadcasts 501; returning to idle broadcasts 100.
+        val callBroadcast = policy.onLocalAudioScoreChanged(selfMac, SmartRoutingCodec.SCORE_CALL, streaming = true)
+        val callPacket = callBroadcast.filterIsInstance<SmartRoutingAction.Send>().single().packets.single()
+            .copyOf().also { it[4] = 0x11 }
+        assertEquals(SmartRoutingCodec.SCORE_CALL, (Aacp.decode(callPacket) as Event.SmartRouting).otherDeviceAudioCategory)
+
+        val idleBroadcast = policy.onLocalAudioScoreChanged(selfMac, SmartRoutingCodec.SCORE_IDLE, streaming = false)
+        val idlePacket = idleBroadcast.filterIsInstance<SmartRoutingAction.Send>().single().packets.single()
+            .copyOf().also { it[4] = 0x11 }
+        assertEquals(SmartRoutingCodec.SCORE_IDLE, (Aacp.decode(idlePacket) as Event.SmartRouting).otherDeviceAudioCategory)
+    }
+
+    @Test
+    fun arbitratesIncomingHijackRequestsUsingStandardAppleScores() {
+        val policy = SmartRoutingPolicy()
+        policy.onControl(Event.Control(SmartRoutingCodec.OWNS_CONNECTION_ID, listOf(1)))
+        policy.onLocalAudioScoreChanged(selfMac, SmartRoutingCodec.SCORE_MEDIA, streaming = true)
+
+        // Peer sends lower-priority 201 (Notice/Mixable) hijack request while Android plays 301 media -> reject with 3.
+        val lowPriorityReq = Event.SmartRouting(
+            senderMac = peerMac,
+            setOwnershipToFalse = false,
+            reverseBannerTapped = false,
+            showNearbyUi = false,
+            deviceHint = "Mac",
+            hijackRequest = true,
+            hijackRequestId = 42,
+            audioRoutingScore = SmartRoutingCodec.SCORE_NOTICE,
+        )
+        val rejectActions = policy.onSmartRouting(lowPriorityReq)
+        assertFalse(rejectActions.any { it is SmartRoutingAction.DisconnectAudio })
+        assertFalse(rejectActions.any { it is SmartRoutingAction.PauseLocalMedia })
+        assertEquals(true, policy.snapshot(selfMac).ownsConnection)
+        val rejectPackets = rejectActions.filterIsInstance<SmartRoutingAction.Send>().single().packets
+        assertEquals(1, rejectPackets.size)
+        val rejectText = rejectPackets[0].copyOfRange(14, rejectPackets[0].size).toString(Charsets.ISO_8859_1)
+        assertTrue("audioRoutingHijackAnswer" in rejectText)
+        assertTrue("audioRoutingRequestID" in rejectText)
+
+        // Peer sends 501 call hijack request while Android plays 301 media -> allow (1) and yield.
+        val callReq = lowPriorityReq.copy(hijackRequestId = 43, audioRoutingScore = SmartRoutingCodec.SCORE_CALL)
+        val allowActions = policy.onSmartRouting(callReq)
+        assertTrue(allowActions.any { it is SmartRoutingAction.DisconnectAudio })
+        assertTrue(allowActions.any { it is SmartRoutingAction.PauseLocalMedia })
+        assertEquals(false, policy.snapshot(selfMac).ownsConnection)
+
+        // Concurrent 501 vs 501 call -> ambiguous (2), does not disconnect active call.
+        policy.onControl(Event.Control(SmartRoutingCodec.OWNS_CONNECTION_ID, listOf(1)))
+        policy.onLocalAudioScoreChanged(selfMac, SmartRoutingCodec.SCORE_CALL, streaming = true)
+        val ambiguousActions = policy.onSmartRouting(callReq.copy(hijackRequestId = 44))
+        assertFalse(ambiguousActions.any { it is SmartRoutingAction.DisconnectAudio })
+        assertEquals(true, policy.snapshot(selfMac).ownsConnection)
+    }
+
+    @Test
+    fun autoTakeOverEnforcesStandardPriorityAgainstRemotePeerScore() {
+        val policy = SmartRoutingPolicy()
+        policy.onConnectedDevices(
+            selfMac,
+            Event.ConnectedDevices(listOf(ConnectedPeer(selfMac, 0, 0), ConnectedPeer(peerMac, 1, 0))),
+        )
+        policy.onControl(Event.Control(SmartRoutingCodec.OWNS_CONNECTION_ID, listOf(0)))
+
+        // Peer reports 301 media active.
+        policy.onSmartRouting(
+            Event.SmartRouting(
+                senderMac = peerMac,
+                setOwnershipToFalse = false,
+                reverseBannerTapped = false,
+                showNearbyUi = false,
+                deviceHint = "Mac",
+                otherDeviceAudioCategory = SmartRoutingCodec.SCORE_MEDIA,
+            )
+        )
+
+        // Local 100 (system sound) and 201 (notification) must NOT hijack peer's 301 media.
+        assertTrue(
+            policy.requestTakeOver(selfMac, manual = false, localAudioConnected = false, localScore = SmartRoutingCodec.SCORE_IDLE).isEmpty()
+        )
+        assertTrue(
+            policy.requestTakeOver(selfMac, manual = false, localAudioConnected = false, localScore = SmartRoutingCodec.SCORE_NOTICE).isEmpty()
+        )
+
+        // Local 301 (media) or 401 (ringtone) meets >= 301 and takes over.
+        val takeOver = policy.requestTakeOver(
+            selfMac,
+            manual = false,
+            localAudioConnected = false,
+            localScore = SmartRoutingCodec.SCORE_MEDIA,
+        )
+        assertTrue(takeOver.any { it is SmartRoutingAction.ConnectAudio })
+
+        // Peer reports 501 call active -> local 301 media, 401 ringtone, and 501 ambiguous call do not auto-hijack; manual does.
+        policy.onControl(Event.Control(SmartRoutingCodec.OWNS_CONNECTION_ID, listOf(0)))
+        policy.onAudioSource(selfMac, Event.AudioSource(SmartRoutingPolicy.AUDIO_SOURCE_CALL, peerMac), localAudioConnected = false)
+        assertTrue(
+            policy.requestTakeOver(selfMac, manual = false, localAudioConnected = false, localScore = SmartRoutingCodec.SCORE_MEDIA).isEmpty()
+        )
+        assertTrue(
+            policy.requestTakeOver(selfMac, manual = false, localAudioConnected = false, localScore = SmartRoutingCodec.SCORE_RINGTONE).isEmpty()
+        )
+        assertTrue(
+            policy.requestTakeOver(selfMac, manual = false, localAudioConnected = false, localScore = SmartRoutingCodec.SCORE_CALL).isEmpty()
+        )
+        val manual = policy.requestTakeOver(selfMac, manual = true, localAudioConnected = false, localScore = SmartRoutingCodec.SCORE_IDLE)
+        val manualPackets = manual.filterIsInstance<SmartRoutingAction.Send>().single().packets
+        assertTrue(manualPackets.any { "ManualRoute" in it.toString(Charsets.ISO_8859_1) })
+    }
 }

@@ -36,7 +36,7 @@ final class SpatialBridgeClient {
     }
 
     interface PlaybackListener {
-        void onPlaybackChanged(boolean active);
+        void onPlaybackChanged(boolean active, int audioScore);
     }
 
     private final Context context;
@@ -62,14 +62,20 @@ final class SpatialBridgeClient {
                 if (current != null) callbackHandler.post(current::onSpatialHostReady);
                 if (playback != null && intent.hasExtra(BluetoothAudioWire.EXTRA_PLAYBACK_ACTIVE)) {
                     boolean active = intent.getBooleanExtra(BluetoothAudioWire.EXTRA_PLAYBACK_ACTIVE, false);
-                    callbackHandler.post(() -> playback.onPlaybackChanged(active));
+                    int score = intent.getIntExtra(
+                        BluetoothAudioWire.EXTRA_PLAYBACK_SCORE,
+                        active ? BluetoothAudioWire.SCORE_MEDIA : BluetoothAudioWire.SCORE_IDLE);
+                    callbackHandler.post(() -> playback.onPlaybackChanged(active, score));
                 }
             } else if (BluetoothAudioWire.CHANGED.equals(action)) {
                 if (current != null) callbackHandler.post(current::onSpatialHostChanged);
             } else if (BluetoothAudioWire.PLAYBACK_CHANGED.equals(action)) {
                 if (playback != null) {
                     boolean active = intent.getBooleanExtra(BluetoothAudioWire.EXTRA_PLAYBACK_ACTIVE, false);
-                    callbackHandler.post(() -> playback.onPlaybackChanged(active));
+                    int score = intent.getIntExtra(
+                        BluetoothAudioWire.EXTRA_PLAYBACK_SCORE,
+                        active ? BluetoothAudioWire.SCORE_MEDIA : BluetoothAudioWire.SCORE_IDLE);
+                    callbackHandler.post(() -> playback.onPlaybackChanged(active, score));
                 }
             }
         }
@@ -115,7 +121,10 @@ final class SpatialBridgeClient {
             PlaybackListener playback = playbackListener;
             if (playback != null) {
                 boolean active = reply.getBoolean(BluetoothAudioWire.EXTRA_PLAYBACK_ACTIVE, false);
-                callbackHandler.post(() -> playback.onPlaybackChanged(active));
+                int score = reply.getInt(
+                    BluetoothAudioWire.EXTRA_PLAYBACK_SCORE,
+                    active ? BluetoothAudioWire.SCORE_MEDIA : BluetoothAudioWire.SCORE_IDLE);
+                callbackHandler.post(() -> playback.onPlaybackChanged(active, score));
             }
         }, "hyperpods-playback-sync").start();
     }
@@ -297,7 +306,7 @@ final class SpatialBridgeClient {
             }
             PlaybackListener playback = playbackListener;
             if (playback != null && !closed) {
-                callbackHandler.post(() -> playback.onPlaybackChanged(false));
+                callbackHandler.post(() -> playback.onPlaybackChanged(false, BluetoothAudioWire.SCORE_IDLE));
             }
         };
         try {

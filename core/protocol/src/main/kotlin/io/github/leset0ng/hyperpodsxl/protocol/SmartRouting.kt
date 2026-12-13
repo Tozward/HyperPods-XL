@@ -12,6 +12,20 @@ object SmartRoutingCodec {
     const val OWNS_CONNECTION_ID = 0x06
     const val OPCODE_SMART_ROUTING: Byte = 0x10
 
+    // Standard Apple Tipi audio priority scores (InterruptionPriorityForTipi.plist / audioaccessoryd).
+    const val SCORE_IDLE = 100
+    const val SCORE_HIJACK_MIN = 200
+    const val SCORE_NOTICE = 201
+    const val SCORE_MEDIA = 301
+    const val SCORE_RINGTONE = 401
+    const val SCORE_CALL = 501
+    const val SCORE_EMERGENCY = 601
+
+    // Apple audioRoutingHijackAnswer values (-[BTSmartRoutingDaemon _mediaRouteHijackResponse:...]).
+    const val HIJACK_ANSWER_ALLOW = 1
+    const val HIJACK_ANSWER_AMBIGUOUS = 2
+    const val HIJACK_ANSWER_LOWER_PRIORITY = 3
+
     private val MAC_REGEX = Regex("([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}")
 
     fun isValidMac(mac: String): Boolean = mac.length == 17 && MAC_REGEX.matches(mac)
@@ -37,80 +51,108 @@ object SmartRoutingCodec {
         }
     }
 
-    fun mediaInfoNewDevice(selfMac: String, targetMac: String, deviceName: String = "Android"): ByteArray {
-        require(isValidMac(selfMac) && isValidMac(targetMac))
-        val name = sanitizedName(deviceName)
-        return smartRoutingFrame(targetMac) {
-            write(byteArrayOf(0x01, 0xE5.toByte()))
-            putOpackString("playingApp")
-            putOpackString("NA")
-            putOpackString("hostStreamingState")
-            putOpackString("NO")
-            putOpackString("btAddress")
-            putOpackString(selfMac.uppercase())
-            putOpackString("btName")
-            putOpackString(name)
-            putOpackString("otherDeviceAudioCategory")
-            write(byteArrayOf(0x30, 0x64))
-        }
-    }
+    fun mediaInfoNewDevice(
+        selfMac: String,
+        targetMac: String,
+        deviceName: String = "Android",
+        streaming: Boolean = false,
+        audioScore: Int = SCORE_IDLE,
+        playingApp: String = "NA",
+    ): ByteArray = mediaInfo(
+        selfMac = selfMac,
+        targetMac = targetMac,
+        streaming = streaming,
+        deviceName = deviceName,
+        audioScore = audioScore,
+        playingApp = playingApp,
+    )
 
     fun mediaInfo(
         selfMac: String,
         targetMac: String,
         streaming: Boolean = false,
         deviceName: String = "Android",
+        audioScore: Int = if (streaming) SCORE_MEDIA else SCORE_IDLE,
+        playingApp: String = if (streaming) "android.media" else "NA",
     ): ByteArray {
         require(isValidMac(selfMac) && isValidMac(targetMac))
         val name = sanitizedName(deviceName)
+        val app = sanitizedName(playingApp.ifBlank { if (streaming) "android.media" else "NA" })
         return smartRoutingFrame(targetMac) {
             write(byteArrayOf(0x01, 0xE5.toByte()))
-            putOpackString("PlayingApp")
-            putOpackString("com.google.ios.youtube")
-            putOpackString("HostStreamingState")
+            putOpackString("playingApp")
+            putOpackString(app)
+            putOpackString("hostStreamingState")
             putOpackString(if (streaming) "YES" else "NO")
             putOpackString("btAddress")
             putOpackString(selfMac.uppercase())
             putOpackString("btName")
             putOpackString(name)
             putOpackString("otherDeviceAudioCategory")
-            write(byteArrayOf(0x31, 0x2D, 0x01))
+            putOpackInt(audioScore.coerceAtLeast(SCORE_IDLE))
         }
     }
 
-    fun showNearbyUi(targetMac: String): ByteArray {
+    fun showNearbyUi(
+        targetMac: String,
+        audioScore: Int = SCORE_MEDIA,
+        remoteScore: Int = SCORE_IDLE,
+    ): ByteArray {
         require(isValidMac(targetMac))
         return smartRoutingFrame(targetMac) {
             write(byteArrayOf(0x01, 0xE6.toByte()))
             putOpackString("SmartRoutingKeyShowNearbyUI")
             write(0x01)
             putOpackString("localscore")
-            write(byteArrayOf(0x31, 0x2D, 0x01))
+            putOpackInt(remoteScore.coerceAtLeast(0))
             putOpackString("reason")
             putOpackString("hijackv2")
             putOpackString("audioRoutingScore")
-            write(0xA2)
+            putOpackInt(audioScore.coerceAtLeast(SCORE_MEDIA))
             putOpackString("audioRoutingSetOwnershipToFalse")
             write(0x01)
             putOpackString("remotescore")
-            write(0xA2)
+            putOpackInt(audioScore.coerceAtLeast(SCORE_MEDIA))
         }
     }
 
-    fun hijackRequest(targetMac: String): ByteArray {
+    fun hijackRequest(
+        targetMac: String,
+        audioScore: Int = SCORE_MEDIA,
+        remoteScore: Int = SCORE_IDLE,
+        reason: String = "Hijackv2",
+    ): ByteArray {
         require(isValidMac(targetMac))
         return smartRoutingFrame(targetMac) {
             write(byteArrayOf(0x01, 0xE5.toByte()))
             putOpackString("localscore")
-            write(byteArrayOf(0x30, 0x64))
+            putOpackInt(remoteScore.coerceAtLeast(0))
             putOpackString("reason")
-            putOpackString("Hijackv2")
+            putOpackString(sanitizedName(reason))
             putOpackString("audioRoutingScore")
-            write(byteArrayOf(0x31, 0x2D, 0x01))
+            putOpackInt(audioScore.coerceAtLeast(SCORE_HIJACK_MIN))
             putOpackString("audioRoutingSetOwnershipToFalse")
             write(0x01)
             putOpackString("remotescore")
-            write(0xA5)
+            putOpackInt(audioScore.coerceAtLeast(SCORE_HIJACK_MIN))
+        }
+    }
+
+    fun hijackAnswer(
+        targetMac: String,
+        requestId: Int,
+        answer: Int,
+        localScore: Int,
+    ): ByteArray {
+        require(isValidMac(targetMac))
+        return smartRoutingFrame(targetMac) {
+            write(byteArrayOf(0x01, 0xE3.toByte()))
+            putOpackString("audioRoutingRequestID")
+            putOpackInt(requestId)
+            putOpackString("remotescore")
+            putOpackInt(localScore.coerceAtLeast(0))
+            putOpackString("audioRoutingHijackAnswer")
+            putOpackInt(answer)
         }
     }
 
@@ -143,9 +185,36 @@ object SmartRoutingCodec {
 
     private fun ByteArrayOutputStream.putOpackString(value: String) {
         val bytes = value.toByteArray(Charsets.UTF_8)
-        require(bytes.size <= 31) { "OPACK short string must be <= 31 bytes: $value" }
-        write(0x40 + bytes.size)
+        require(bytes.size <= 255) { "OPACK string must be <= 255 bytes: $value" }
+        if (bytes.size <= 31) {
+            write(0x40 + bytes.size)
+        } else {
+            write(0x61)
+            write(bytes.size)
+        }
         write(bytes)
+    }
+
+    private fun ByteArrayOutputStream.putOpackInt(value: Int) {
+        when {
+            value in 0..39 -> write(0x08 + value)
+            value in 40..0xFF -> {
+                write(0x30)
+                write(value)
+            }
+            value in 0x100..0xFFFF -> {
+                write(0x31)
+                write(value and 0xFF)
+                write((value ushr 8) and 0xFF)
+            }
+            else -> {
+                write(0x32)
+                write(value and 0xFF)
+                write((value ushr 8) and 0xFF)
+                write((value ushr 16) and 0xFF)
+                write((value ushr 24) and 0xFF)
+            }
+        }
     }
 
     private fun reversedMacBytes(mac: String): ByteArray =
@@ -186,16 +255,22 @@ data class SmartRoutingSnapshot(
 class SmartRoutingPolicy {
     private var ownsConnection: Boolean? = null
     private val knownPeers = linkedMapOf<String, String?>() // uppercase MAC -> optional device hint
+    private val peerAudioScores = linkedMapOf<String, Int>() // uppercase MAC -> last reported Apple Tipi score
     private var audioSourceState: Int = 0
     private var audioSourceMac: String = ""
+    private var localAudioScore: Int = SmartRoutingCodec.SCORE_IDLE
+    private var localStreaming: Boolean = false
     private var yieldedToPeer: Boolean = false
     private var blockedByReverse: Boolean = false
 
     fun reset() {
         ownsConnection = null
         knownPeers.clear()
+        peerAudioScores.clear()
         audioSourceState = 0
         audioSourceMac = ""
+        localAudioScore = SmartRoutingCodec.SCORE_IDLE
+        localStreaming = false
         yieldedToPeer = false
         blockedByReverse = false
     }
@@ -214,11 +289,49 @@ class SmartRoutingPolicy {
         )
     }
 
-    fun onConnectedDevices(selfMac: String, event: Event.ConnectedDevices): List<SmartRoutingAction> {
+    /**
+     * Updates the local Android audio priority score and broadcasts the new
+     * {@code otherDeviceAudioCategory} / {@code hostStreamingState} to all remote TiPi peers.
+     */
+    fun onLocalAudioScoreChanged(
+        selfMac: String,
+        score: Int,
+        streaming: Boolean = score >= SmartRoutingCodec.SCORE_HIJACK_MIN,
+        deviceName: String = "Android",
+        playingApp: String = if (streaming) "android.media" else "NA",
+    ): List<SmartRoutingAction> {
+        val normalizedScore = score.coerceAtLeast(SmartRoutingCodec.SCORE_IDLE)
+        val changed = normalizedScore != localAudioScore || streaming != localStreaming
+        localAudioScore = normalizedScore
+        localStreaming = streaming
+        if (!changed) return emptyList()
+        val normalizedSelf = selfMac.uppercase()
+        if (!SmartRoutingCodec.isValidMac(normalizedSelf)) return emptyList()
+        val remotePeers = remotePeerMacs(normalizedSelf)
+        if (remotePeers.isEmpty()) return emptyList()
+        val packets = remotePeers.map { peer ->
+            SmartRoutingCodec.mediaInfo(
+                selfMac = normalizedSelf,
+                targetMac = peer,
+                streaming = localStreaming,
+                deviceName = deviceName,
+                audioScore = localAudioScore,
+                playingApp = playingApp,
+            )
+        }
+        return listOf(SmartRoutingAction.Send(packets))
+    }
+
+    fun onConnectedDevices(
+        selfMac: String,
+        event: Event.ConnectedDevices,
+        deviceName: String = "Android",
+    ): List<SmartRoutingAction> {
         val normalizedSelf = selfMac.uppercase()
         val previous = knownPeers.keys.toSet()
         val currentMacs = event.devices.map { it.mac.uppercase() }.toSet()
         knownPeers.keys.retainAll(currentMacs)
+        peerAudioScores.keys.retainAll(currentMacs)
         for (peer in event.devices) {
             val mac = peer.mac.uppercase()
             if (mac !in knownPeers) knownPeers[mac] = null
@@ -228,8 +341,14 @@ class SmartRoutingPolicy {
         for (peer in event.devices) {
             val mac = peer.mac.uppercase()
             if (mac != normalizedSelf && mac !in previous && SmartRoutingCodec.isValidMac(mac)) {
-                packets += SmartRoutingCodec.mediaInfoNewDevice(normalizedSelf, mac)
-                packets += SmartRoutingCodec.addTiPiDevice(normalizedSelf, mac)
+                packets += SmartRoutingCodec.mediaInfoNewDevice(
+                    selfMac = normalizedSelf,
+                    targetMac = mac,
+                    deviceName = deviceName,
+                    streaming = localStreaming,
+                    audioScore = localAudioScore,
+                )
+                packets += SmartRoutingCodec.addTiPiDevice(normalizedSelf, mac, deviceName = deviceName)
             }
         }
         return if (packets.isEmpty()) emptyList() else listOf(SmartRoutingAction.Send(packets))
@@ -289,8 +408,43 @@ class SmartRoutingPolicy {
         if (!event.deviceHint.isNullOrBlank()) {
             knownPeers[sender] = event.deviceHint
         }
+        if (event.otherDeviceAudioCategory != null) {
+            peerAudioScores[sender] = event.otherDeviceAudioCategory
+        } else if (event.audioRoutingScore != null && event.setOwnershipToFalse) {
+            peerAudioScores[sender] = event.audioRoutingScore
+        }
         val hint = knownPeers[sender] ?: event.deviceHint
         val actions = mutableListOf<SmartRoutingAction>()
+        if (event.hijackRequest && SmartRoutingCodec.isValidMac(sender)) {
+            val remoteScore = event.audioRoutingScore ?: 0
+            val reqId = event.hijackRequestId ?: 0
+            val ambiguousCall = remoteScore == SmartRoutingCodec.SCORE_CALL &&
+                localAudioScore == SmartRoutingCodec.SCORE_CALL
+            val allowed = remoteScore >= SmartRoutingCodec.SCORE_HIJACK_MIN &&
+                remoteScore >= localAudioScore &&
+                !ambiguousCall
+            val answer = when {
+                allowed -> SmartRoutingCodec.HIJACK_ANSWER_ALLOW
+                ambiguousCall -> SmartRoutingCodec.HIJACK_ANSWER_AMBIGUOUS
+                else -> SmartRoutingCodec.HIJACK_ANSWER_LOWER_PRIORITY
+            }
+            val replyPackets = mutableListOf<ByteArray>()
+            if (allowed) {
+                ownsConnection = false
+                replyPackets += SmartRoutingCodec.ownsConnection(false)
+            }
+            replyPackets += SmartRoutingCodec.hijackAnswer(
+                targetMac = sender,
+                requestId = reqId,
+                answer = answer,
+                localScore = localAudioScore,
+            )
+            actions += SmartRoutingAction.Send(replyPackets)
+            if (allowed) {
+                actions += standbyDisconnect(notifyYield = true, hint = hint, reversed = false)
+            }
+            return actions
+        }
         if (event.setOwnershipToFalse) {
             ownsConnection = false
             if (event.reverseBannerTapped) blockedByReverse = true
@@ -311,28 +465,67 @@ class SmartRoutingPolicy {
         manual: Boolean = false,
         reverse: Boolean = false,
         localAudioConnected: Boolean = true,
+        localScore: Int = SmartRoutingCodec.SCORE_MEDIA,
+        deviceName: String = "Android",
     ): List<SmartRoutingAction> {
         val normalizedSelf = selfMac.uppercase()
         if (!SmartRoutingCodec.isValidMac(normalizedSelf)) return emptyList()
         if (blockedByReverse && !manual && !reverse) return emptyList()
-        if (!manual && !reverse && isRemoteCallActive(normalizedSelf)) return emptyList()
+
+        val effectiveLocalScore = if (manual || reverse) {
+            maxOf(localScore, localAudioScore, SmartRoutingCodec.SCORE_MEDIA)
+        } else {
+            localScore
+        }
+        if (!manual && !reverse) {
+            if (effectiveLocalScore < SmartRoutingCodec.SCORE_HIJACK_MIN) return emptyList()
+            val remoteScore = activeRemoteScore(normalizedSelf)
+            if (effectiveLocalScore < remoteScore) return emptyList()
+            if (effectiveLocalScore == SmartRoutingCodec.SCORE_CALL && remoteScore == SmartRoutingCodec.SCORE_CALL) {
+                return emptyList()
+            }
+        }
 
         val remoteActive = isRemoteSourceActive(normalizedSelf)
         val needsTakeOver = reverse || manual || !localAudioConnected || ownsConnection != true || remoteActive || yieldedToPeer
         if (!needsTakeOver) return emptyList()
 
-        val remotePeers = knownPeers.keys.filter {
-            !it.equals(normalizedSelf, ignoreCase = true) && SmartRoutingCodec.isValidMac(it)
+        val streamingNow = localScore >= SmartRoutingCodec.SCORE_HIJACK_MIN || localStreaming
+        val advertisedScore = if (streamingNow) {
+            maxOf(localScore, localAudioScore, SmartRoutingCodec.SCORE_HIJACK_MIN)
+        } else {
+            localAudioScore
         }
+        localAudioScore = advertisedScore
+        localStreaming = streamingNow
+
+        val remotePeers = remotePeerMacs(normalizedSelf)
         val packets = mutableListOf<ByteArray>()
         packets += SmartRoutingCodec.ownsConnection(true)
+        val reason = if (manual) "ManualRoute" else "Hijackv2"
         for (peer in remotePeers) {
-            packets += SmartRoutingCodec.mediaInfo(normalizedSelf, peer, streaming = false)
+            val peerScore = peerAudioScores[peer] ?: SmartRoutingCodec.SCORE_IDLE
+            packets += SmartRoutingCodec.mediaInfo(
+                selfMac = normalizedSelf,
+                targetMac = peer,
+                streaming = streamingNow,
+                deviceName = deviceName,
+                audioScore = advertisedScore,
+            )
             if (reverse) {
                 packets += SmartRoutingCodec.hijackReversed(peer)
             } else {
-                packets += SmartRoutingCodec.showNearbyUi(peer)
-                packets += SmartRoutingCodec.hijackRequest(peer)
+                packets += SmartRoutingCodec.showNearbyUi(
+                    targetMac = peer,
+                    audioScore = effectiveLocalScore,
+                    remoteScore = peerScore,
+                )
+                packets += SmartRoutingCodec.hijackRequest(
+                    targetMac = peer,
+                    audioScore = effectiveLocalScore,
+                    remoteScore = peerScore,
+                    reason = reason,
+                )
             }
         }
         ownsConnection = true
@@ -347,6 +540,29 @@ class SmartRoutingPolicy {
 
     fun isRemoteCallActive(selfMac: String): Boolean =
         isRemoteSourceActive(selfMac) && audioSourceState == AUDIO_SOURCE_CALL
+
+    fun activeRemoteScore(selfMac: String): Int {
+        val normalizedSelf = selfMac.uppercase()
+        if (isRemoteSourceActive(normalizedSelf)) {
+            val reported = peerAudioScores[audioSourceMac] ?: SmartRoutingCodec.SCORE_IDLE
+            val floor = when (audioSourceState) {
+                AUDIO_SOURCE_CALL -> SmartRoutingCodec.SCORE_CALL
+                AUDIO_SOURCE_MEDIA -> SmartRoutingCodec.SCORE_MEDIA
+                else -> SmartRoutingCodec.SCORE_IDLE
+            }
+            return maxOf(reported, floor)
+        }
+        if (ownsConnection == true) return SmartRoutingCodec.SCORE_IDLE
+        return peerAudioScores
+            .filterKeys { !it.equals(normalizedSelf, ignoreCase = true) }
+            .values
+            .maxOrNull() ?: SmartRoutingCodec.SCORE_IDLE
+    }
+
+    private fun remotePeerMacs(normalizedSelf: String): List<String> =
+        knownPeers.keys.filter {
+            !it.equals(normalizedSelf, ignoreCase = true) && SmartRoutingCodec.isValidMac(it)
+        }
 
     private fun isRemoteSourceActive(selfMac: String): Boolean =
         audioSourceState != AUDIO_SOURCE_NONE && audioSourceMac.isNotEmpty() &&

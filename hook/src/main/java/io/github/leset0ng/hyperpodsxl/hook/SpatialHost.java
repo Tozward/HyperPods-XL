@@ -89,6 +89,7 @@ final class SpatialHost extends Binder {
     private int volumeSyncEpoch;
     private volatile int audioGateMode = SpatialWire.GATE_ALLOW;
     private boolean playbackActive;
+    private int playbackScore = BluetoothAudioWire.SCORE_IDLE;
     private AudioManager.AudioPlaybackCallback playbackCallback;
     private final ThreadLocal<Boolean> internalProfileAction = ThreadLocal.withInitial(() -> Boolean.FALSE);
     private final Runnable announceChange = this::announceChange;
@@ -156,7 +157,9 @@ final class SpatialHost extends Binder {
             if (closed || !ReloadLifecycle.isActive()) return;
             if (HubWire.READY.equals(intent.getAction())) {
                 Compatibility.hubStarted(SystemClock.elapsedRealtime());
-                if (playbackActive) announcePlaybackChange(true);
+                if (playbackActive || playbackScore > BluetoothAudioWire.SCORE_IDLE) {
+                    announcePlaybackChange(playbackActive, playbackScore);
+                }
             }
         }
     };
@@ -167,7 +170,7 @@ final class SpatialHost extends Binder {
         }
         if (key == null || "address".equals(key) || "enabled".equals(key)) main.post(this::refresh);
     };
-    private final AudioManager.OnModeChangedListener modeListener = ignored -> refresh();
+    private final AudioManager.OnModeChangedListener modeListener = ignored -> onAudioModeChanged();
     private final AudioDeviceCallback devices = new AudioDeviceCallback() {
         @Override public void onAudioDevicesAdded(AudioDeviceInfo[] outputs) { refresh(); }
         @Override public void onAudioDevicesRemoved(AudioDeviceInfo[] outputs) { refresh(); }
@@ -231,15 +234,13 @@ final class SpatialHost extends Binder {
             config.getBoolean(BluetoothAudioWire.VENDOR_SPOOF_PREFERENCE, false));
         audio.addOnModeChangedListener(context.getMainExecutor(), modeListener);
         audio.registerAudioDeviceCallback(devices, main);
-        playbackActive = playbackEvaluator.hasTakeoverPlayback(
+        playbackScore = playbackEvaluator.evaluatePlaybackScore(
             audio.getActivePlaybackConfigurations(), audio, systemUiUid);
+        playbackActive = playbackScore >= BluetoothAudioWire.SCORE_HIJACK_MIN;
         AudioManager.AudioPlaybackCallback playback = new AudioManager.AudioPlaybackCallback() {
             @Override public void onPlaybackConfigChanged(List<AudioPlaybackConfiguration> configs) {
                 if (closed || !ReloadLifecycle.isActive()) return;
-                boolean next = playbackEvaluator.hasTakeoverPlayback(configs, audio, systemUiUid);
-                if (next == playbackActive) return;
-                playbackActive = next;
-                announcePlaybackChange(next);
+                updatePlaybackScore(playbackEvaluator.evaluatePlaybackScore(configs, audio, systemUiUid));
             }
         };
         try {
@@ -254,7 +255,8 @@ final class SpatialHost extends Binder {
         adapter.getProfileProxy(context, profileListener, BluetoothProfile.HEADSET);
         sendAudioNotice(
             new Intent(BluetoothAudioWire.READY)
-                .putExtra(BluetoothAudioWire.EXTRA_PLAYBACK_ACTIVE, playbackActive),
+                .putExtra(BluetoothAudioWire.EXTRA_PLAYBACK_ACTIVE, playbackActive)
+                .putExtra(BluetoothAudioWire.EXTRA_PLAYBACK_SCORE, playbackScore),
             "Bluetooth audio ready notice failed");
         DiagnosticLog.i(TAG, "Bluetooth audio bridge ready");
     }
@@ -400,11 +402,29 @@ final class SpatialHost extends Binder {
         sendAudioNotice(new Intent(BluetoothAudioWire.CHANGED), "Spatial state notice failed");
     }
 
-    private void announcePlaybackChange(boolean active) {
+    private void onAudioModeChanged() {
+        refresh();
+        main.post(() -> {
+            if (closed || !ReloadLifecycle.isActive()) return;
+            updatePlaybackScore(playbackEvaluator.evaluatePlaybackScore(
+                audio.getActivePlaybackConfigurations(), audio, systemUiUid));
+        });
+    }
+
+    private void updatePlaybackScore(int nextScore) {
+        boolean nextActive = nextScore >= BluetoothAudioWire.SCORE_HIJACK_MIN;
+        if (nextScore == playbackScore && nextActive == playbackActive) return;
+        playbackScore = nextScore;
+        playbackActive = nextActive;
+        announcePlaybackChange(nextActive, nextScore);
+    }
+
+    private void announcePlaybackChange(boolean active, int score) {
         if (closed || !ReloadLifecycle.isActive()) return;
         sendAudioNotice(
             new Intent(BluetoothAudioWire.PLAYBACK_CHANGED)
-                .putExtra(BluetoothAudioWire.EXTRA_PLAYBACK_ACTIVE, active),
+                .putExtra(BluetoothAudioWire.EXTRA_PLAYBACK_ACTIVE, active)
+                .putExtra(BluetoothAudioWire.EXTRA_PLAYBACK_SCORE, score),
             "Bluetooth playback notice failed");
     }
 
@@ -471,6 +491,7 @@ final class SpatialHost extends Binder {
         if (operation == SpatialWire.PLAYBACK_QUERY) {
             Bundle response = status(true, 0);
             response.putBoolean(BluetoothAudioWire.EXTRA_PLAYBACK_ACTIVE, playbackActive);
+            response.putInt(BluetoothAudioWire.EXTRA_PLAYBACK_SCORE, playbackScore);
             return response;
         }
         if (operation != SpatialWire.POSE && operation != SpatialWire.VOLUME) refresh();

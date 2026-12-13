@@ -37,9 +37,15 @@ sealed interface Event {
         val reverseBannerTapped: Boolean,
         val showNearbyUi: Boolean,
         val deviceHint: String?,
+        val otherDeviceAudioCategory: Int? = null,
+        val hijackRequest: Boolean = false,
+        val hijackRequestId: Int? = null,
+        val audioRoutingScore: Int? = null,
     ) : Event {
         override fun toString() =
-            "SmartRouting(setOwnershipToFalse=$setOwnershipToFalse, reverse=$reverseBannerTapped, nearbyUi=$showNearbyUi)"
+            "SmartRouting(setOwnershipToFalse=$setOwnershipToFalse, reverse=$reverseBannerTapped, " +
+                "nearbyUi=$showNearbyUi, category=$otherDeviceAudioCategory, " +
+                "hijackRequest=$hijackRequest, score=$audioRoutingScore)"
     }
     data class Motion(val orientation:Quaternion,val service:Int):Event
     data class MotionAcknowledgement(val service:Int,val error:Long=0):Event
@@ -214,7 +220,7 @@ object Aacp {
         val senderMac = formatMac(packet, 6, reversed = true)
         val payload = packet.copyOfRange(14, packet.size)
         val text = payload.toString(Charsets.ISO_8859_1)
-        val hint = extractOpackBtName(payload) ?: when {
+        val hint = extractOpackString(payload, "btName") ?: when {
             "iPad" in text -> "iPad"
             "Mac" in text -> "Mac"
             "iPhone" in text -> "iPhone"
@@ -222,47 +228,96 @@ object Aacp {
             "Android" in text -> "Android"
             else -> null
         }
+        val otherCategory = extractOpackInt(payload, "otherDeviceAudioCategory")
+        val hijackScore = extractOpackInt(payload, "audioRoutingScore")
+        val hijackRequestId = extractOpackInt(payload, "audioRoutingRequestID")
+        val hijackRequest = extractOpackKeyPresent(payload, "audioRoutingHijackRequest") ||
+            "audioRoutingHijackRequest" in text
         return Event.SmartRouting(
             senderMac = senderMac,
             setOwnershipToFalse = "SetOwnershipToFalse" in text,
             reverseBannerTapped = "ReverseBannerTapped" in text,
             showNearbyUi = "ShowNearbyUI" in text,
             deviceHint = hint,
+            otherDeviceAudioCategory = otherCategory,
+            hijackRequest = hijackRequest,
+            hijackRequestId = hijackRequestId,
+            audioRoutingScore = hijackScore,
         )
     }
 
-    /** Extracts a UTF-8 OPACK string value following the 0x46 "btName" key, if present. */
-    private fun extractOpackBtName(payload: ByteArray): String? {
-        val key = byteArrayOf(0x46, 'b'.code.toByte(), 't'.code.toByte(), 'N'.code.toByte(), 'a'.code.toByte(), 'm'.code.toByte(), 'e'.code.toByte())
-        outer@ for (i in 0..(payload.size - key.size - 1)) {
-            for (j in key.indices) {
-                if (payload[i + j] != key[j]) continue@outer
-            }
-            val pos = i + key.size
-            val tag = payload[pos].toInt() and 0xFF
-            val start: Int
-            val len: Int
-            when {
-                tag in 0x41..0x5F -> {
-                    start = pos + 1
-                    len = tag - 0x40
-                }
-                tag == 0x61 && pos + 1 < payload.size -> {
-                    start = pos + 2
-                    len = payload[pos + 1].toInt() and 0xFF
-                }
-                else -> continue@outer
-            }
-            if (len !in 1..64 || start + len > payload.size) continue@outer
-            val raw = payload.copyOfRange(start, start + len).toString(Charsets.UTF_8)
-            val cleaned = buildString(raw.length) {
-                for (ch in raw) {
-                    if (ch >= ' ' && ch != '\u007F') append(ch)
-                }
-            }.trim()
-            if (cleaned.isNotEmpty()) return cleaned
+    /** Finds the byte offset immediately after an OPACK string key, or -1 if absent. */
+    private fun findOpackValueOffset(payload: ByteArray, keyName: String): Int {
+        val keyBytes = keyName.toByteArray(Charsets.UTF_8)
+        val header = if (keyBytes.size <= 31) {
+            byteArrayOf((0x40 + keyBytes.size).toByte()) + keyBytes
+        } else {
+            byteArrayOf(0x61, keyBytes.size.toByte()) + keyBytes
         }
-        return null
+        outer@ for (i in 0..(payload.size - header.size)) {
+            for (j in header.indices) {
+                if (payload[i + j] != header[j]) continue@outer
+            }
+            return i + header.size
+        }
+        return -1
+    }
+
+    private fun extractOpackKeyPresent(payload: ByteArray, keyName: String): Boolean {
+        val pos = findOpackValueOffset(payload, keyName)
+        return pos >= 0 && pos < payload.size
+    }
+
+    /** Extracts an OPACK integer value following [keyName], or null if absent/unsupported. */
+    private fun extractOpackInt(payload: ByteArray, keyName: String): Int? {
+        val pos = findOpackValueOffset(payload, keyName)
+        if (pos < 0 || pos >= payload.size) return null
+        val tag = payload[pos].toInt() and 0xFF
+        return when {
+            tag in 0x08..0x2F -> tag - 0x08
+            tag == 0x30 && pos + 1 < payload.size -> payload[pos + 1].toInt() and 0xFF
+            tag == 0x31 && pos + 2 < payload.size ->
+                (payload[pos + 1].toInt() and 0xFF) or ((payload[pos + 2].toInt() and 0xFF) shl 8)
+            tag == 0x32 && pos + 4 < payload.size ->
+                (payload[pos + 1].toInt() and 0xFF) or
+                    ((payload[pos + 2].toInt() and 0xFF) shl 8) or
+                    ((payload[pos + 3].toInt() and 0xFF) shl 16) or
+                    ((payload[pos + 4].toInt() and 0xFF) shl 24)
+            tag == 0x33 && pos + 8 < payload.size ->
+                (payload[pos + 1].toInt() and 0xFF) or
+                    ((payload[pos + 2].toInt() and 0xFF) shl 8) or
+                    ((payload[pos + 3].toInt() and 0xFF) shl 16) or
+                    ((payload[pos + 4].toInt() and 0xFF) shl 24)
+            else -> null
+        }
+    }
+
+    /** Extracts a UTF-8 OPACK string value following [keyName], if present. */
+    private fun extractOpackString(payload: ByteArray, keyName: String): String? {
+        val pos = findOpackValueOffset(payload, keyName)
+        if (pos < 0 || pos >= payload.size) return null
+        val tag = payload[pos].toInt() and 0xFF
+        val start: Int
+        val len: Int
+        when {
+            tag in 0x41..0x5F -> {
+                start = pos + 1
+                len = tag - 0x40
+            }
+            tag == 0x61 && pos + 1 < payload.size -> {
+                start = pos + 2
+                len = payload[pos + 1].toInt() and 0xFF
+            }
+            else -> return null
+        }
+        if (len !in 1..64 || start + len > payload.size) return null
+        val raw = payload.copyOfRange(start, start + len).toString(Charsets.UTF_8)
+        val cleaned = buildString(raw.length) {
+            for (ch in raw) {
+                if (ch >= ' ' && ch != '\u007F') append(ch)
+            }
+        }.trim()
+        return cleaned.ifEmpty { null }
     }
 
     private fun formatMac(packet: ByteArray, offset: Int, reversed: Boolean): String {

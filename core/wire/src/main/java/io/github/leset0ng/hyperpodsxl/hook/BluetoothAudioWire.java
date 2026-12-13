@@ -7,11 +7,21 @@ public final class BluetoothAudioWire {
     public static final String CHANGED = SpatialWire.APP + ".BLUETOOTH_AUDIO_CHANGED";
     public static final String PLAYBACK_CHANGED = SpatialWire.APP + ".BLUETOOTH_AUDIO_PLAYBACK";
     public static final String EXTRA_PLAYBACK_ACTIVE = "playbackActive";
+    public static final String EXTRA_PLAYBACK_SCORE = "playbackScore";
     public static final String QUERY = "codec";
     public static final String FIXED_PREFERENCE = "dolby_fixed";
     public static final String VENDOR_SPOOF_PREFERENCE = "vendor_id_spoof";
     public static final String LEGACY_SPATIAL_CLEARED = "spatial_migrated";
     public static final String SET_FIXED = SpatialWire.ACTION + ".SET_FIXED";
+
+    // Standard Apple Tipi audio priority scores mapped from Android AudioAttributes / AudioManager mode.
+    public static final int SCORE_IDLE = 100;
+    public static final int SCORE_HIJACK_MIN = 200;
+    public static final int SCORE_NOTICE = 201;
+    public static final int SCORE_MEDIA = 301;
+    public static final int SCORE_RINGTONE = 401;
+    public static final int SCORE_CALL = 501;
+    public static final int SCORE_EMERGENCY = 601;
 
     public static final int PLAYER_STATE_STARTED = 2;
     public static final int MUTED_BY_MASTER = 1 << 0;
@@ -26,16 +36,58 @@ public final class BluetoothAudioWire {
         MUTED_BY_OP_PLAY_AUDIO | MUTED_BY_CLIENT_VOLUME | MUTED_BY_VOLUME_SHAPER | MUTED_BY_OP_CONTROL_AUDIO;
 
     /**
-     * Returns true only for genuine media, game, voice communication, or assistant playback usages
-     * that should trigger Smart Routing takeover. Excludes system UI/lock/click sonification
-     * (USAGE_ASSISTANCE_SONIFICATION=13), notifications (5..10), alarms (4), and unknown (0).
+     * Maps an Android {@code AudioAttributes.USAGE_*} value to its standard Apple Smart Routing
+     * priority score (matching Apple's InterruptionPriorityForTipi.plist and Android audio tiers).
+     */
+    public static int audioScoreForUsage(int usage) {
+        return switch (usage) {
+            case 1000, // USAGE_EMERGENCY
+                 1001  // USAGE_SAFETY
+                -> SCORE_EMERGENCY;
+            case 2,    // USAGE_VOICE_COMMUNICATION
+                 3,    // USAGE_VOICE_COMMUNICATION_SIGNALLING
+                 17    // USAGE_CALL_ASSISTANT
+                -> SCORE_CALL;
+            case 6     // USAGE_NOTIFICATION_RINGTONE
+                -> SCORE_RINGTONE;
+            case 1,    // USAGE_MEDIA
+                 4,    // USAGE_ALARM
+                 12,   // USAGE_ASSISTANCE_NAVIGATION_GUIDANCE
+                 14,   // USAGE_GAME
+                 16    // USAGE_ASSISTANT
+                -> SCORE_MEDIA;
+            case 5,    // USAGE_NOTIFICATION
+                 7,    // USAGE_NOTIFICATION_COMMUNICATION_REQUEST
+                 8,    // USAGE_NOTIFICATION_COMMUNICATION_INSTANT
+                 9,    // USAGE_NOTIFICATION_COMMUNICATION_DELAYED
+                 10    // USAGE_NOTIFICATION_EVENT
+                -> SCORE_NOTICE;
+            default    // USAGE_UNKNOWN(0), ACCESSIBILITY(11), SONIFICATION(13), VIRTUAL_SOURCE(15)
+                -> SCORE_IDLE;
+        };
+    }
+
+    /** Maps an Android {@code AudioManager.MODE_*} value to its standard Smart Routing priority score. */
+    public static int audioScoreForMode(int audioMode) {
+        return switch (audioMode) {
+            case 2, // MODE_IN_CALL
+                 3, // MODE_IN_COMMUNICATION
+                 4, // MODE_CALL_SCREENING
+                 5, // MODE_CALL_REDIRECT
+                 6  // MODE_COMMUNICATION_REDIRECT
+                -> SCORE_CALL;
+            case 1  // MODE_RINGTONE
+                -> SCORE_RINGTONE;
+            default // MODE_NORMAL(0)
+                -> SCORE_IDLE;
+        };
+    }
+
+    /**
+     * Returns true for audio usages whose priority meets Apple's Hijack V2 threshold ({@code >= 200}).
      */
     public static boolean isTakeoverAudioUsage(int usage) {
-        return usage == 1   // AudioAttributes.USAGE_MEDIA
-            || usage == 2   // AudioAttributes.USAGE_VOICE_COMMUNICATION
-            || usage == 3   // AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING
-            || usage == 14  // AudioAttributes.USAGE_GAME
-            || usage == 16; // AudioAttributes.USAGE_ASSISTANT
+        return audioScoreForUsage(usage) >= SCORE_HIJACK_MIN;
     }
 
     /** Returns true if a playback client UID belongs to system_server or SystemUI. */
@@ -47,10 +99,35 @@ public final class BluetoothAudioWire {
     }
 
     /**
-     * Evaluates whether a playback configuration should trigger Smart Routing takeover.
+     * Evaluates a playback configuration and returns its standard Smart Routing audio score
+     * ({@link #SCORE_IDLE} when inactive, client-silenced, or excluded system UI noise).
      * Android 17 marks players muted by zero stream/port volume as {@code isActive() == false},
      * so started players muted only by output volume/mute still qualify unless silenced by client
      * volume, VolumeShaper, or AppOps.
+     */
+    public static int playbackAudioScore(
+            boolean active,
+            int playerState,
+            int mutedBy,
+            int clientUid,
+            int systemUiUid,
+            int usage,
+            boolean musicActive) {
+        int score = audioScoreForUsage(usage);
+        if (score < SCORE_HIJACK_MIN) return SCORE_IDLE;
+        if (score < SCORE_RINGTONE && isExcludedAudioClientUid(clientUid, systemUiUid)) {
+            return SCORE_IDLE;
+        }
+        if (active) return score;
+        if (playerState == PLAYER_STATE_STARTED) {
+            boolean audible = mutedBy >= 0 ? (mutedBy & DISQUALIFYING_MUTE_MASK) == 0 : musicActive;
+            return audible ? score : SCORE_IDLE;
+        }
+        return SCORE_IDLE;
+    }
+
+    /**
+     * Evaluates whether a playback configuration should trigger Smart Routing takeover.
      */
     public static boolean isTakeoverPlaybackActive(
             boolean active,
@@ -60,13 +137,8 @@ public final class BluetoothAudioWire {
             int systemUiUid,
             int usage,
             boolean musicActive) {
-        if (isExcludedAudioClientUid(clientUid, systemUiUid)) return false;
-        if (!isTakeoverAudioUsage(usage)) return false;
-        if (active) return true;
-        if (playerState == PLAYER_STATE_STARTED) {
-            return mutedBy >= 0 ? (mutedBy & DISQUALIFYING_MUTE_MASK) == 0 : musicActive;
-        }
-        return false;
+        return playbackAudioScore(active, playerState, mutedBy, clientUid, systemUiUid, usage, musicActive)
+            >= SCORE_HIJACK_MIN;
     }
 
     private BluetoothAudioWire() {}

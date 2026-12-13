@@ -265,17 +265,46 @@ public class HubBundlesTest {
         assertEquals(HubBundles.SCAN_IDLE, read.scanMode);
     }
 
-    @Test public void audioActivityFilterExcludesSystemSoundsAndNotifications() {
-        assertTrue(BluetoothAudioWire.isTakeoverAudioUsage(1));   // USAGE_MEDIA
-        assertTrue(BluetoothAudioWire.isTakeoverAudioUsage(2));   // USAGE_VOICE_COMMUNICATION
-        assertTrue(BluetoothAudioWire.isTakeoverAudioUsage(3));   // USAGE_VOICE_COMMUNICATION_SIGNALLING
-        assertTrue(BluetoothAudioWire.isTakeoverAudioUsage(14));  // USAGE_GAME
-        assertTrue(BluetoothAudioWire.isTakeoverAudioUsage(16));  // USAGE_ASSISTANT
-        assertFalse(BluetoothAudioWire.isTakeoverAudioUsage(0));  // USAGE_UNKNOWN
-        assertFalse(BluetoothAudioWire.isTakeoverAudioUsage(4));  // USAGE_ALARM
-        assertFalse(BluetoothAudioWire.isTakeoverAudioUsage(5));  // USAGE_NOTIFICATION
-        assertFalse(BluetoothAudioWire.isTakeoverAudioUsage(10)); // USAGE_NOTIFICATION_EVENT
-        assertFalse(BluetoothAudioWire.isTakeoverAudioUsage(13)); // USAGE_ASSISTANCE_SONIFICATION (lock/unlock/click)
+    @Test public void audioActivityFilterMapsStandardAndroidPriorities() {
+        // Emergency / Safety -> 601
+        assertEquals(BluetoothAudioWire.SCORE_EMERGENCY, BluetoothAudioWire.audioScoreForUsage(1000));
+        assertEquals(BluetoothAudioWire.SCORE_EMERGENCY, BluetoothAudioWire.audioScoreForUsage(1001));
+        // Voice communication -> 501
+        assertEquals(BluetoothAudioWire.SCORE_CALL, BluetoothAudioWire.audioScoreForUsage(2));
+        assertEquals(BluetoothAudioWire.SCORE_CALL, BluetoothAudioWire.audioScoreForUsage(3));
+        assertEquals(BluetoothAudioWire.SCORE_CALL, BluetoothAudioWire.audioScoreForUsage(17));
+        // Ringtone -> 401
+        assertEquals(BluetoothAudioWire.SCORE_RINGTONE, BluetoothAudioWire.audioScoreForUsage(6));
+        // Media / Alarm / Navigation / Game / Assistant -> 301
+        assertEquals(BluetoothAudioWire.SCORE_MEDIA, BluetoothAudioWire.audioScoreForUsage(1));
+        assertEquals(BluetoothAudioWire.SCORE_MEDIA, BluetoothAudioWire.audioScoreForUsage(4));
+        assertEquals(BluetoothAudioWire.SCORE_MEDIA, BluetoothAudioWire.audioScoreForUsage(12));
+        assertEquals(BluetoothAudioWire.SCORE_MEDIA, BluetoothAudioWire.audioScoreForUsage(14));
+        assertEquals(BluetoothAudioWire.SCORE_MEDIA, BluetoothAudioWire.audioScoreForUsage(16));
+        // Notifications -> 201 (meets >= 200 gate, loses to remote 301 media / 501 call)
+        assertEquals(BluetoothAudioWire.SCORE_NOTICE, BluetoothAudioWire.audioScoreForUsage(5));
+        assertEquals(BluetoothAudioWire.SCORE_NOTICE, BluetoothAudioWire.audioScoreForUsage(7));
+        assertEquals(BluetoothAudioWire.SCORE_NOTICE, BluetoothAudioWire.audioScoreForUsage(8));
+        assertEquals(BluetoothAudioWire.SCORE_NOTICE, BluetoothAudioWire.audioScoreForUsage(9));
+        assertEquals(BluetoothAudioWire.SCORE_NOTICE, BluetoothAudioWire.audioScoreForUsage(10));
+        // System sonification / accessibility / unknown -> 100 (below 200 hijack threshold)
+        assertEquals(BluetoothAudioWire.SCORE_IDLE, BluetoothAudioWire.audioScoreForUsage(0));
+        assertEquals(BluetoothAudioWire.SCORE_IDLE, BluetoothAudioWire.audioScoreForUsage(11));
+        assertEquals(BluetoothAudioWire.SCORE_IDLE, BluetoothAudioWire.audioScoreForUsage(13));
+        assertEquals(BluetoothAudioWire.SCORE_IDLE, BluetoothAudioWire.audioScoreForUsage(15));
+
+        assertTrue(BluetoothAudioWire.isTakeoverAudioUsage(1));
+        assertTrue(BluetoothAudioWire.isTakeoverAudioUsage(4));
+        assertTrue(BluetoothAudioWire.isTakeoverAudioUsage(5));
+        assertTrue(BluetoothAudioWire.isTakeoverAudioUsage(6));
+        assertFalse(BluetoothAudioWire.isTakeoverAudioUsage(0));
+        assertFalse(BluetoothAudioWire.isTakeoverAudioUsage(13));
+
+        // AudioManager mode mapping
+        assertEquals(BluetoothAudioWire.SCORE_IDLE, BluetoothAudioWire.audioScoreForMode(0));
+        assertEquals(BluetoothAudioWire.SCORE_RINGTONE, BluetoothAudioWire.audioScoreForMode(1));
+        assertEquals(BluetoothAudioWire.SCORE_CALL, BluetoothAudioWire.audioScoreForMode(2));
+        assertEquals(BluetoothAudioWire.SCORE_CALL, BluetoothAudioWire.audioScoreForMode(3));
 
         assertTrue(BluetoothAudioWire.isExcludedAudioClientUid(1000, 10099));
         assertTrue(BluetoothAudioWire.isExcludedAudioClientUid(101000, 10099));
@@ -283,6 +312,14 @@ public class HubBundlesTest {
         assertTrue(BluetoothAudioWire.isExcludedAudioClientUid(110099, 10099));
         assertFalse(BluetoothAudioWire.isExcludedAudioClientUid(10250, 10099));
         assertFalse(BluetoothAudioWire.isExcludedAudioClientUid(-1, 10099));
+
+        // System UID does not suppress ringtone/call/emergency scores, only lower UI noise.
+        assertEquals(
+            BluetoothAudioWire.SCORE_RINGTONE,
+            BluetoothAudioWire.playbackAudioScore(true, BluetoothAudioWire.PLAYER_STATE_STARTED, 0, 1000, 10099, 6, false));
+        assertEquals(
+            BluetoothAudioWire.SCORE_IDLE,
+            BluetoothAudioWire.playbackAudioScore(true, BluetoothAudioWire.PLAYER_STATE_STARTED, 0, 1000, 10099, 1, true));
     }
 
     @Test public void takeoverPlaybackAllowsSpeakerZeroVolumeButRejectsClientSilence() {
