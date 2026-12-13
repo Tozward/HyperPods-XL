@@ -12,26 +12,36 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--tag", required=True)
-    parser.add_argument("--glasmio-commit", help="Glasmio source revision used to build the APK.")
-    parser.add_argument("--signature-report", type=Path, required=True)
-    parser.add_argument("--output", type=Path, default=Path("dist/github-release"))
-    args = parser.parse_args()
-    root = Path(__file__).resolve().parents[2]
-    if not re.fullmatch(r"v\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?", args.tag):
+def check_tag(root, tag):
+    """Validate the tag against the app version; return (version, apk_suffix)."""
+    if not re.fullmatch(r"v\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?", tag):
         raise ValueError("Invalid release tag")
-    if args.glasmio_commit is not None and not re.fullmatch(r"[0-9a-f]{40}", args.glasmio_commit):
-        raise ValueError("Invalid Glasmio source revision")
     version_file = (root / "app/build.gradle.kts").read_text(encoding="utf-8")
     version = re.search(r'versionName\s*=\s*"([^"]+)"', version_file).group(1)
     apk_suffix = "-device-test" if version.endswith("-dev") else ""
     base_tag = "v" + version.removesuffix("-dev")
-    if args.tag != base_tag and not re.fullmatch(re.escape(base_tag) + r"-r[1-9]\d*", args.tag):
-        raise ValueError("Release tag does not match the app version")
-    if not (root / "docs/releases" / f"{args.tag}.md").is_file():
-        raise ValueError("Release notes are missing")
+    if tag != base_tag and not re.fullmatch(re.escape(base_tag) + r"-r[1-9]\d*", tag):
+        raise ValueError(f"Release tag {tag} does not match the app version {version}")
+    return version, apk_suffix
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--tag", required=True)
+    parser.add_argument("--check-only", action="store_true", help="Only validate the tag.")
+    parser.add_argument("--glasmio-commit", help="Glasmio source revision used to build the APK.")
+    parser.add_argument("--signature-report", type=Path)
+    parser.add_argument("--output", type=Path, default=Path("dist/github-release"))
+    args = parser.parse_args()
+    root = Path(__file__).resolve().parents[2]
+    version, apk_suffix = check_tag(root, args.tag)
+    if args.check_only:
+        print(f"Release tag {args.tag} matches app version {version}")
+        return
+    if args.signature_report is None:
+        parser.error("--signature-report is required unless --check-only is given")
+    if args.glasmio_commit is not None and not re.fullmatch(r"[0-9a-f]{40}", args.glasmio_commit):
+        raise ValueError("Invalid Glasmio source revision")
 
     output = (root / args.output).resolve()
     output.relative_to((root / "dist").resolve())

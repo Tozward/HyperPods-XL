@@ -4,9 +4,8 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Version tag, matching the app version and release notes
+        description: Version tag, matching the app version
         required: true
-        default: v0.6.0
         type: string
       publish_release:
         description: Publish the verified files to GitHub Releases
@@ -46,23 +45,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up Java 21
-        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: '21'
-          cache: gradle
+      # Fail in seconds rather than after the full build.
+      - name: Check the tag against the app version
+        run: python3 .github/scripts/package_release.py --tag "$RELEASE_TAG" --check-only
 
-      - name: Install Android SDK components
-        shell: bash
-        run: |
-          set -euo pipefail
-          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          set +o pipefail
-          yes | "$sdkmanager" --licenses > /dev/null
-          set -o pipefail
-          "$sdkmanager" --install 'platforms;android-37.0' 'platforms;android-37.1' 'platforms;android-37.2' 'build-tools;37.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1'
-          printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
+      - name: Set up Android build
+        uses: ./.github/actions/setup-android
+        with:
+          release: 'true'
 
       - name: Check out latest Glasmio source and verify fonts
         run: python3 scripts/prepare-ui.py --fonts
@@ -114,6 +104,40 @@ jobs:
             --glasmio-commit "$glasmio_commit" \
             --signature-report "$RUNNER_TEMP/apk-signature.txt" --output dist/github-release
 
+      - name: Summarise the build
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/test_summary.py
+          info=dist/github-release/build-info.json
+          [ -f "$info" ] || exit 0
+          # shellcheck disable=SC2016 # jq filters and Markdown backticks are literal
+          {
+            echo '### Release bundle'
+            echo
+            jq -r '"| Tag | `\(.tag)` |\n| --- | --- |\n| Version | \(.version_name) (\(.version_code)) |\n| Signing certificate | `\(.signing_certificate_sha256)` |\n| Glasmio | `\(.glasmio_commit // "n/a")` |\n| Lint | \(.lint.errors) errors, \(.lint.warnings) warnings |"' "$info"
+            echo
+            echo '| File | Size |'
+            echo '| --- | ---: |'
+            for file in dist/github-release/*; do
+              printf '| `%s` | %s |\n' "$(basename "$file")" "$(numfmt --to=iec --suffix=B "$(stat -c %s "$file")")"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload test and lint reports
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: reports
+          path: |
+            */build/reports/
+            core/*/build/reports/
+            */build/test-results/
+            core/*/build/test-results/
+          if-no-files-found: ignore
+          retention-days: 14
+
       - name: Upload build artifacts
         id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -130,10 +154,14 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
-      - name: Check out release notes
+      # Full history and tags let the notes fall back to the commits since the last release.
+      - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Download verified release files
@@ -148,6 +176,13 @@ jobs:
           sha256sum --check SHA256SUMS
           jq -e --arg tag "$RELEASE_TAG" --arg commit "$GITHUB_SHA" \
             '.tag == $tag and .source_commit == $commit' build-info.json
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/github-release/*.apk
+            dist/github-release/*-source.zip
 
       - name: Publish GitHub Release
         env:
@@ -164,6 +199,10 @@ jobs:
             exit 1
           fi
           notes="docs/releases/$RELEASE_TAG.md"
+          if [ ! -f "$notes" ]; then
+            notes="$RUNNER_TEMP/release-notes.md"
+            python3 .github/scripts/release_notes.py --tag "$RELEASE_TAG" > "$notes"
+          fi
           title=$(sed -n '1s/^## //p' "$notes")
           if [ -z "$title" ]; then
             title="HyperPods-XL $RELEASE_TAG"

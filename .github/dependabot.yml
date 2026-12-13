@@ -1,11 +1,24 @@
 version: 2
 updates:
-  # Gradle joins once the versions move into gradle/libs.versions.toml.
   - package-ecosystem: github-actions
-    directory: /
+    directories:
+      - /
+      - /.github/actions/*
     schedule:
       interval: weekly
     groups:
       actions:
+        patterns:
+          - '*'
+
+  - package-ecosystem: gradle
+    directory: /
+    schedule:
+      interval: weekly
+    ignore:
+      # Pinned snapshot from GitHub Packages; bumped by hand.
+      - dependency-name: top.yukonga.miuix.kmp:*
+    groups:
+      gradle:
         patterns:
           - '*'
