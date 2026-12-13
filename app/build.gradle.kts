@@ -78,8 +78,8 @@ android {
         applicationId = "io.github.leset0ng.hyperpodsxl"
         minSdk = 36
         targetSdk = 37
-        versionCode = 100
-        versionName = "1.1.0"
+        versionCode = 101
+        versionName = "1.1.1"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21
