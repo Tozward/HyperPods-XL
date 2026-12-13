@@ -86,7 +86,7 @@ internal fun IosSettingsScreen(
         }
     }
     val retainingReadback = state.running && state.pending.isNotEmpty()
-    val visibleControls = if (retainingReadback) confirmedControls + state.controls else state.controls
+    val visibleControls = if (retainingReadback) SettingsCatalog.controlsDuringReadback(state, confirmedControls) else state.controls
     val cachedEqualizer = retainingReadback && state.equalizer == null && confirmedEqualizer != null
     val displayState = if (retainingReadback) state.copy(
         controls = visibleControls,

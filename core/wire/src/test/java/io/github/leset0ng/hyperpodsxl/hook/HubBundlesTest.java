@@ -6,6 +6,7 @@ import android.os.Binder;
 import android.os.Bundle;
 import android.os.Parcel;
 import io.github.leset0ng.hyperpodsxl.protocol.Battery;
+import io.github.leset0ng.hyperpodsxl.protocol.ControlCommands;
 import io.github.leset0ng.hyperpodsxl.protocol.Reading;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -73,6 +74,22 @@ public class HubBundlesTest {
         assertEquals(update.session(), closed.session());
         assertFalse(closed.connected());
         assertNull(closed.packet());
+    }
+
+    @Test public void attAndSingleEarAncStayDistinctAcrossBinder() {
+        int id = ControlCommands.LOUD_SOUND_REDUCTION;
+        HubBundles.SetControl command = HubBundles.SetControl.from(parcel(
+            new HubBundles.SetControl(id, new int[]{2}).toBundle()));
+        assertEquals(id, command.id());
+        assertArrayEquals(new int[]{2}, command.values());
+
+        HubBundles.Control snapshot = new HubBundles.Control(true, "A3065", "AirPods", "",
+            List.of(), Map.of(0x1b, new int[]{2}, id, new int[]{1}), false, 0L, true,
+            SpatialWire.MODE_OFF, false, false, false, 2, null, new int[]{id});
+        HubBundles.Control read = HubBundles.Control.from(parcel(snapshot.toBundle()));
+        assertEquals(1, read.control(id, 0));
+        assertEquals(2, read.control(0x1b, 0));
+        assertArrayEquals(new int[]{id}, read.pendingIds);
     }
 
     @Test public void controlSurvivesTheTrip() {

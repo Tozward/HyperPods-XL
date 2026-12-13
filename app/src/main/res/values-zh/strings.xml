@@ -19,6 +19,7 @@
     <string name="sound_and_listening">"声音与聆听"</string>
     <string name="single_ear_noise_cancellation">"单耳降噪"</string>
     <string name="conversation_awareness">"对话感知"</string>
+    <string name="loud_sound_reduction">"降低高音量"</string>
     <string name="personalized_volume">"个性化音量"</string>
     <string name="adaptive_noise_strength">"自适应降噪幅度"</string>
     <string name="allow_off_listening_mode">"允许关闭聆听模式"</string>
@@ -548,6 +549,7 @@
     <string name="clear_text">"清除文本"</string>
     <string name="personalized_volume_footnote">"根据所处环境调整整体音量。"</string>
     <string name="conversation_footnote">"开始与他人讲话时降低媒体音量并减少背景噪声。"</string>
+    <string name="loud_sound_reduction_footnote">"在通透和自适应模式下减弱周围过响的声音。关闭聆听模式时，此功能不生效。"</string>
     <string name="custom">"自定"</string>
     <string name="ear_detection_footnote">"戴上 AirPods 时自动播放音频，摘下时自动暂停。"</string>
     <string name="system_audio_footnote">"在系统蓝牙中管理 AAC、音量同步和通话音频。"</string>

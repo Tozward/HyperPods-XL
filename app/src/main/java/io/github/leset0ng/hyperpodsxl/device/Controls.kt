@@ -14,6 +14,7 @@ object Controls {
         ControlSpec(0x0d,R.string.listening_mode,R.string.sound_and_listening,choices(1 to R.string.mode_off,2 to R.string.mode_noise_cancellation,3 to R.string.mode_transparency,4 to R.string.mode_adaptive)),
         ControlSpec(0x1b,R.string.single_ear_noise_cancellation,R.string.sound_and_listening,toggle=true),
         ControlSpec(0x28,R.string.conversation_awareness,R.string.sound_and_listening,toggle=true),
+        ControlSpec(ControlCommands.LOUD_SOUND_REDUCTION,R.string.loud_sound_reduction,R.string.sound_and_listening,toggle=true),
         ControlSpec(0x26,R.string.personalized_volume,R.string.sound_and_listening,toggle=true),
         ControlSpec(0x2e,R.string.adaptive_noise_strength,R.string.sound_and_listening,range=0..100),
         ControlSpec(0x34,R.string.allow_off_listening_mode,R.string.sound_and_listening,toggle=true),

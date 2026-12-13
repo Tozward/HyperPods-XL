@@ -6,6 +6,7 @@ import io.github.leset0ng.hyperpodsxl.device.ControlSpec
 import io.github.leset0ng.hyperpodsxl.device.Controls
 import io.github.leset0ng.hyperpodsxl.device.PodsState
 import io.github.leset0ng.hyperpodsxl.i18n.Strings
+import io.github.leset0ng.hyperpodsxl.protocol.ControlCommands
 
 /** Routes and data shared by the two renderers; no layout or material belongs here. */
 internal enum class SettingsPage(val route: String, @param:StringRes val titleRes: Int?, val parent: SettingsPage?) {
@@ -86,7 +87,7 @@ internal object SettingsCatalog {
         val id = name.substringAfter('/').toIntOrNull() ?: return null
         return when (id) {
             0x0d -> SettingsPage.DEVICE
-            0x26, 0x28, 0x01, 0x35 -> SettingsPage.AUDIO
+            0x26, 0x28, ControlCommands.LOUD_SOUND_REDUCTION, 0x01, 0x35 -> SettingsPage.AUDIO
             0x25, 0x23 -> SettingsPage.CONTROLS
             0x17, 0x18, 0x1b, 0x34, 0x1f, 0x2e, 0x0a -> SettingsPage.ACCESSIBILITY
             else -> null
@@ -107,6 +108,7 @@ internal object SettingsCatalog {
 
     val personalizedVolume = SettingsControlGroup("personalizedVolume", null, listOf(0x26))
     val conversationAwareness = SettingsControlGroup("conversationAwareness", null, listOf(0x28))
+    val loudSoundReduction = SettingsControlGroup("loudSoundReduction", null, listOf(ControlCommands.LOUD_SOUND_REDUCTION))
     val microphone = SettingsControlGroup("microphone", null, listOf(0x01))
     val sleepPause = SettingsControlGroup("sleepPause", null, listOf(0x35))
     val swipeControls = SettingsControlGroup("swipeControls", "滑动控制", listOf(0x25, 0x23))
@@ -117,22 +119,35 @@ internal object SettingsCatalog {
     val adaptiveAudio = SettingsControlGroup("adaptiveAudio", "自适应音频", listOf(0x2e))
     val sensors = SettingsControlGroup("sensors", "耳机传感器", listOf(0x0a))
 
-    val audioControlGroups = listOf(personalizedVolume, conversationAwareness, microphone, sleepPause)
+    val audioControlGroups = listOf(personalizedVolume, conversationAwareness, loudSoundReduction, microphone, sleepPause)
     val gestureControlGroups = listOf(swipeControls)
     val accessibilityControlGroups = listOf(pressSpeed, pressDuration, noiseControls, chimeVolume, adaptiveAudio, sensors)
-    val audioSectionOrder = audioControlGroups.take(2).map(SettingsControlGroup::key) +
-        listOf("equalizer", "earDetection", "spatial") +
-        audioControlGroups.drop(2).map(SettingsControlGroup::key) + "systemAudio"
+    val audioSectionOrder = listOf(
+        personalizedVolume.key, conversationAwareness.key, loudSoundReduction.key,
+        "equalizer", "earDetection", "spatial", microphone.key, sleepPause.key, "systemAudio",
+    )
     val gestureSectionOrder = listOf("callControls") + gestureControlGroups.map(SettingsControlGroup::key) + "connection"
     val accessibilitySectionOrder = accessibilityControlGroups.map(SettingsControlGroup::key) + "connection"
     val gesturePresenceIds = swipeControls.controlIds + 0x24
     val accessibilityPresenceIds = accessibilityControlGroups.flatMap(SettingsControlGroup::controlIds)
 
+    // Loud Sound Reduction requires a live probe even while other controls retain their last values.
+    fun controlsDuringReadback(state: PodsState, confirmed: Map<Int, List<Int>>): Map<Int, List<Int>> =
+        (confirmed - ControlCommands.LOUD_SOUND_REDUCTION) + state.controls
+
+    fun loudSoundReductionAvailable(state: PodsState): Boolean {
+        val id = ControlCommands.LOUD_SOUND_REDUCTION
+        return state.vendorSpoof && Controls.allowed(id, state.controls[id].orEmpty())
+    }
+
     fun availableControls(state: PodsState, group: SettingsControlGroup): List<ControlSpec> =
         availableControls(state, group.controlIds)
 
     fun availableControls(state: PodsState, ids: List<Int>): List<ControlSpec> =
-        ids.mapNotNull { id -> Controls.all.firstOrNull { it.id == id && state.controls[id]?.firstOrNull() != null } }
+        ids.mapNotNull { id ->
+            if (id == ControlCommands.LOUD_SOUND_REDUCTION && !loudSoundReductionAvailable(state)) return@mapNotNull null
+            Controls.all.firstOrNull { it.id == id && state.controls[id]?.firstOrNull() != null }
+        }
 
     fun controlEnabled(state: PodsState, id: Int): Boolean =
         state.connected && state.controlRefreshUntil == 0L && id !in state.pending

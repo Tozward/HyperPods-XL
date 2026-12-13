@@ -1343,6 +1343,7 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
             popupCredential = hello.popupCredential;
             bind(hello.address);
         }
+        if (controlSession != null) controlSession.refreshLoudSoundReduction();
         sight();
         publish();
         scan.refresh();

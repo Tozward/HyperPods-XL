@@ -22,6 +22,7 @@
     <string name="sound_and_listening">"Sound and Listening"</string>
     <string name="single_ear_noise_cancellation">"Noise Cancellation with One Earbud"</string>
     <string name="conversation_awareness">"Conversation Awareness"</string>
+    <string name="loud_sound_reduction">"Loud Sound Reduction"</string>
     <string name="personalized_volume">"Personalized Volume"</string>
     <string name="adaptive_noise_strength">"Adaptive Noise Cancellation Level"</string>
     <string name="allow_off_listening_mode">"Allow Off Listening Mode"</string>
@@ -551,6 +552,7 @@
     <string name="clear_text">"Clear Text"</string>
     <string name="personalized_volume_footnote">"Adjust overall volume based on your surroundings."</string>
     <string name="conversation_footnote">"Lower media volume and reduce background noise when you start speaking to someone."</string>
+    <string name="loud_sound_reduction_footnote">"Reduce loud sounds around you in Transparency and Adaptive modes. This feature is inactive when Listening Mode is set to Off."</string>
     <string name="custom">"Custom"</string>
     <string name="ear_detection_footnote">"Automatically play audio when you put on your AirPods and pause when you take them off."</string>
     <string name="system_audio_footnote">"Manage AAC, volume sync and call audio in system Bluetooth settings."</string>

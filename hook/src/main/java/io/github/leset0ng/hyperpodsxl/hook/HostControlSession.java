@@ -1,5 +1,7 @@
 package io.github.leset0ng.hyperpodsxl.hook;
 
+import static io.github.leset0ng.hyperpodsxl.protocol.ControlCommands.LOUD_SOUND_REDUCTION;
+
 import android.annotation.SuppressLint;
 import android.bluetooth.BluetoothA2dp;
 import android.bluetooth.BluetoothAdapter;
@@ -24,6 +26,7 @@ import io.github.leset0ng.hyperpodsxl.protocol.AudioGateMode;
 import io.github.leset0ng.hyperpodsxl.protocol.Battery;
 import io.github.leset0ng.hyperpodsxl.protocol.ControlCommands;
 import io.github.leset0ng.hyperpodsxl.protocol.Event;
+import io.github.leset0ng.hyperpodsxl.protocol.LoudSoundReduction;
 import io.github.leset0ng.hyperpodsxl.protocol.OnDemandRoutingPolicy;
 import io.github.leset0ng.hyperpodsxl.protocol.SmartRoutingCodec;
 import io.github.leset0ng.hyperpodsxl.protocol.WakeIntent;
@@ -54,6 +57,7 @@ import java.util.concurrent.atomic.AtomicLong;
 final class HostControlSession {
     private static final String TAG = "HyperPods-XL";
     private static final UUID AACP_UUID = UUID.fromString("74ec2172-0bad-4d01-8f77-997b2be0722a");
+    private static final long ATT_TIMEOUT_MS = 5000L;
     private static final long HANDSHAKE_INTERVAL_MS = 30L;
     private static final long KEY_REQUEST_DELAY_MS = 100L;
     private static final long NATIVE_SETTING_READBACK_MS = 500L;
@@ -101,6 +105,7 @@ final class HostControlSession {
 
     private final Map<Integer, int[]> controls = new LinkedHashMap<>();
     private final Set<Integer> pendingIds = new LinkedHashSet<>();
+    private LoudSoundRequest loudSoundRequest;
     private int[] equalizer;
     private List<Battery> batteries = Collections.emptyList();
     private String address = "";
@@ -183,7 +188,9 @@ final class HostControlSession {
                 if (btState == BluetoothAdapter.STATE_ON) {
                     scheduleConnect(0);
                 } else if (btState == BluetoothAdapter.STATE_OFF || btState == BluetoothAdapter.STATE_TURNING_OFF) {
+                    synchronized (stateLock) { resetLoudSoundLocked(); }
                     closeDirectSocket();
+                    listener.onStateChanged();
                 }
                 return;
             }
@@ -261,6 +268,7 @@ final class HostControlSession {
             if (!changed) return;
             volume = null;
             address = normalized;
+            resetLoudSoundLocked();
             connected = false;
             controls.clear();
             pendingIds.clear();
@@ -285,6 +293,8 @@ final class HostControlSession {
         if (!latestAddress.isEmpty() && !latestAddress.equalsIgnoreCase(address)) {
             bind(latestAddress);
         }
+        startLoudSoundRequest(null, false);
+        listener.onStateChanged();
         scheduleConnect(0);
     }
 
@@ -409,6 +419,12 @@ final class HostControlSession {
         List<Integer> values = toList(rawValues);
         synchronized (wakePolicy) {
             wakePolicy.touchStealthActivity(SystemClock.elapsedRealtime());
+        }
+
+        if (id == LOUD_SOUND_REDUCTION) {
+            if (ControlCommands.allowed(id, values) && startLoudSoundRequest(values.get(0), false)) return true;
+            listener.onHostMessage(HubWire.MSG_CONTROL_REJECTED, "Loud Sound Reduction");
+            return false;
         }
 
         boolean isConnectedNow;
@@ -811,7 +827,7 @@ final class HostControlSession {
 
         BluetoothSocket opened;
         try {
-            opened = createDirectL2capSocket(adapter, device);
+            opened = createL2capSocket(adapter, device, Aacp.PSM, AACP_UUID);
         } catch (IOException error) {
             DiagnosticLog.w(TAG, "Direct L2CAP socket creation failed", error);
             return;
@@ -945,12 +961,14 @@ final class HostControlSession {
         }
         boolean wasReadback = commands.opened();
         synchronized (stateLock) {
+            resetLoudSoundLocked();
             connected = true;
             if (spatialClient != null) {
                 volume = new HostAdaptiveVolume(this, address, ioHandler, context.getSystemService(AudioManager.class), spatialClient);
             }
         }
         listener.onConnectionChanged(true, wasReadback);
+        startLoudSoundRequest(null, false);
         listener.onStateChanged();
         return wasReadback;
     }
@@ -962,6 +980,7 @@ final class HostControlSession {
             synchronized (stateLock) {
                 volume = null;
                 connected = false;
+                resetLoudSoundLocked();
                 boolean keepRefresh = preserve && refreshUntil > SystemClock.elapsedRealtime();
                 if (!keepRefresh) {
                     controls.clear();
@@ -1003,13 +1022,17 @@ final class HostControlSession {
         if (event instanceof Event.Information info) {
             synchronized (stateLock) {
                 if (!info.getName().isEmpty()) name = info.getName();
-                if (!info.getModel().isEmpty()) model = info.getModel();
+                if (!info.getModel().isEmpty() && !info.getModel().equals(model)) {
+                    resetLoudSoundLocked();
+                    model = info.getModel();
+                }
                 if (!info.getFirmware().isEmpty()) firmware = info.getFirmware();
                 persistMetadataLocked();
             }
             if (nativeAacp != null && !info.getModel().isEmpty()) {
                 nativeAacp.rememberModel(info.getModel());
             }
+            startLoudSoundRequest(null, false);
             listener.onStateChanged();
             return true;
         }
@@ -1124,15 +1147,112 @@ final class HostControlSession {
         enqueueControl(id, values);
     }
 
-    private static BluetoothSocket createDirectL2capSocket(BluetoothAdapter adapter, BluetoothDevice device)
-            throws IOException {
-        ParcelUuid uuid = new ParcelUuid(AACP_UUID);
+    // BR/EDR ATT has its own socket and responses. Never restart AACP to confirm an ATT write.
+    // The characteristic has no reliable notifications. A returning app needs a fresh reading.
+    void refreshLoudSoundReduction() {
+        ioHandler.post(() -> startLoudSoundRequest(null, true));
+    }
+
+    private boolean canUseLoudSoundLocked() {
+        return !closed && connected && !address.isEmpty() && LoudSoundReduction.supported(model)
+            && remotePrefs != null && remotePrefs.getBoolean(BluetoothAudioWire.VENDOR_SPOOF_PREFERENCE, false);
+    }
+
+    private void resetLoudSoundLocked() {
+        LoudSoundRequest request = loudSoundRequest;
+        loudSoundRequest = null;
+        controls.remove(LOUD_SOUND_REDUCTION);
+        pendingIds.remove(LOUD_SOUND_REDUCTION);
+        if (request != null) {
+            ioHandler.removeCallbacks(request.timeout);
+            ioHandler.post(() -> closeQuietly(request.socket));
+        }
+    }
+
+    private boolean startLoudSoundRequest(Integer target, boolean forceRead) {
+        LoudSoundRequest request;
+        boolean hasReading;
+        synchronized (stateLock) {
+            if (!canUseLoudSoundLocked()) {
+                resetLoudSoundLocked();
+                return false;
+            }
+            if (loudSoundRequest != null) return false;
+            hasReading = controls.containsKey(LOUD_SOUND_REDUCTION);
+            if (target == null && hasReading && !forceRead) return false;
+            if (target != null && (!hasReading || refreshUntil > SystemClock.elapsedRealtime())) return false;
+            if (hasReading) pendingIds.add(LOUD_SOUND_REDUCTION);
+            request = new LoudSoundRequest(address, target);
+            loudSoundRequest = request;
+            ioHandler.postDelayed(request.timeout, ATT_TIMEOUT_MS);
+        }
+        if (hasReading) listener.onStateChanged();
+        new Thread(request, "hyperpods-att").start();
+        return true;
+    }
+
+    private final class LoudSoundRequest implements Runnable {
+        final String deviceAddress;
+        final Integer target;
+        volatile BluetoothSocket socket;
+        final Runnable timeout = () -> {
+            closeQuietly(socket);
+            finish(null);
+        };
+
+        LoudSoundRequest(String deviceAddress, Integer target) {
+            this.deviceAddress = deviceAddress;
+            this.target = target;
+        }
+
+        @Override public void run() {
+            Integer value = null;
+            try {
+                BluetoothAdapter adapter = context.getSystemService(BluetoothManager.class).getAdapter();
+                if (adapter == null || !adapter.isEnabled()) return;
+                socket = createL2capSocket(adapter, adapter.getRemoteDevice(deviceAddress),
+                    LoudSoundReduction.PSM, new UUID(0, 0));
+                synchronized (stateLock) {
+                    if (loudSoundRequest != this) return;
+                }
+                socket.connect();
+                synchronized (stateLock) {
+                    if (loudSoundRequest != this || !canUseLoudSoundLocked()) return;
+                }
+                value = LoudSoundReduction.exchange(socket.getInputStream(), socket.getOutputStream(), target);
+            } catch (IOException | RuntimeException error) {
+                DiagnosticLog.w(TAG, "Loud Sound Reduction ATT exchange failed", error);
+            } finally {
+                closeQuietly(socket);
+                finish(value);
+            }
+        }
+
+        private void finish(Integer value) {
+            synchronized (stateLock) {
+                if (loudSoundRequest != this) return;
+                ioHandler.removeCallbacks(timeout);
+                loudSoundRequest = null;
+                pendingIds.remove(LOUD_SOUND_REDUCTION);
+                if (!canUseLoudSoundLocked()) controls.remove(LOUD_SOUND_REDUCTION);
+                else if (value != null) controls.put(LOUD_SOUND_REDUCTION, new int[]{value});
+            }
+            if (target != null && !target.equals(value)) {
+                listener.onHostMessage(HubWire.MSG_CONTROL_TIMEOUT, "Loud Sound Reduction");
+            }
+            listener.onStateChanged();
+        }
+    }
+
+    private static BluetoothSocket createL2capSocket(BluetoothAdapter adapter, BluetoothDevice device,
+            int psm, UUID service) throws IOException {
+        ParcelUuid uuid = new ParcelUuid(service);
         Object[][] candidates = {
-            {adapter, device, 3, true, true, Aacp.PSM, uuid},
-            {device, 3, true, true, Aacp.PSM, uuid},
-            {device, 3, 1, true, true, Aacp.PSM, uuid},
-            {3, 1, true, true, device, Aacp.PSM, uuid},
-            {3, true, true, device, Aacp.PSM, uuid}
+            {adapter, device, 3, true, true, psm, uuid},
+            {device, 3, true, true, psm, uuid},
+            {device, 3, 1, true, true, psm, uuid},
+            {3, 1, true, true, device, psm, uuid},
+            {3, true, true, device, psm, uuid}
         };
         Throwable last = null;
         for (Object[] args : candidates) {
@@ -1193,7 +1313,7 @@ final class HostControlSession {
     private boolean hasNonModeControls() {
         synchronized (stateLock) {
             for (Integer id : controls.keySet()) {
-                if (id != ControlCommands.MODE) return true;
+                if (id != ControlCommands.MODE && id != LOUD_SOUND_REDUCTION) return true;
             }
             return false;
         }
@@ -1257,6 +1377,7 @@ final class HostControlSession {
 
     private void close() {
         closed = true;
+        synchronized (stateLock) { resetLoudSoundLocked(); }
         try {
             context.unregisterReceiver(btReceiver);
         } catch (RuntimeException ignored) {}

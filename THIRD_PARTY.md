@@ -31,6 +31,7 @@ key redaction, and explicit battery freshness semantics.
 | Upstream file | Audited Git blob SHA |
 | --- | --- |
 | `bluetooth/AACPManager.kt` | `ac6d356b7fb5b2e320b70524218f5fd0bd8d8c84` |
+| `bluetooth/ATTManager.kt` | `753c4d3d7b4a6eaacc4595d95c71a9c8423a38d4` |
 | `bluetooth/BLEManager.kt` | `52fa055124501160e686c5feebd01c31c0b10300` |
 | `utils/BluetoothCryptography.kt` | `80d3a456cc632f64a2bf9965d59e17897c1868b3` |
 | `bluetooth/BluetoothConnectionManager.kt` | See upstream link below |
@@ -39,6 +40,12 @@ key redaction, and explicit battery freshness semantics.
 | `presentation/viewmodel/AirPodsViewModel.kt` | `0b43370e0e61a54b92ca8f3b564aadca3ecf8ade` |
 
 Source: https://github.com/librepods-org/librepods/tree/main/android/app/src/main/java/me/kavishdevar/librepods
+
+Loud Sound Reduction uses the ATT handle, PSM and boolean encoding documented by
+LibrePods `main` at `89356c08cea3db0b6b54792d9329d09a87cc85fa` in
+`bluetooth/ATTManager.kt`, `services/AirPodsService.kt` and `presentation/screens/AirPodsSettingsScreen.kt`.
+The model list also follows `android/rewrite` at `62216190dcccfea976b1014b362d89d24667c5c1`
+(`core/devices/AirPods.kt`). HyperPods-XL reads the characteristic back after each write.
 
 HyperPods was researched for Xiaomi integration ideas. Its old Xposed/Yuki entry and
 bundled artwork were not copied. Source: https://github.com/Mo-SeTian/HyperPods/tree/aap

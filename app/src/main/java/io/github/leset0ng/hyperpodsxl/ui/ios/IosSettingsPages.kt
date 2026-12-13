@@ -85,6 +85,15 @@ private fun LazyListScope.AudioSettings(state: PodsState, onSystemBluetooth: () 
                     }
                 }
             }
+            SettingsCatalog.loudSoundReduction.key -> {
+                val group = SettingsCatalog.loudSoundReduction
+                if (SettingsCatalog.loudSoundReductionAvailable(state)) item(group.key) {
+                    Column {
+                        AvailableControls(state, group.controlIds, navigate)
+                        SettingsFootnote(strings(R.string.loud_sound_reduction_footnote))
+                    }
+                }
+            }
             "equalizer" -> state.equalizer?.takeIf { it.size >= 4 }?.let { equalizer ->
                 item(key) {
                     SettingsCard { RowItem("均衡器", value = if (equalizer[0] == 2) "自定" else "关闭") { navigate("equalizer") } }

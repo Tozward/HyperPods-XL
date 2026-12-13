@@ -152,7 +152,7 @@ public final class HubBundles {
         public final String model, name, firmware;
         /** The control channel's battery report, including components that dropped off. */
         public final List<Battery> batteries;
-        /** Raw values of the panel controls 0x0d, 0x0a, 0x1b and 0x34 that the headset reported. */
+        /** Reported AACP controls and Hub-only settings such as ATT Loud Sound Reduction. */
         public final Map<Integer, int[]> controls;
         public final boolean ancPending;
         /** elapsedRealtime until which a reconnect reads the settings back; 0 when none. */

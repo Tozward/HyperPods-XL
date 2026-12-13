@@ -31,6 +31,7 @@ HyperPods-XL is a system-level AirPods integration module (Android app + LSPosed
   - Ships with both **miuix** (HyperOS 4) and **iOS** (Glasmio glassmorphism) themes. Switch anytime in **More Settings → Appearance** with shared configuration and calibration data.
 - **Noise Control & Gesture Customization**
   - **Noise Control Modes**: Off, Transparency, Noise Cancellation, and continuous Adaptive Noise Control level adjustment (0–100).
+  - **Loud Sound Reduction** reduces loud environmental sounds in Transparency and Adaptive modes. On AirPods Pro 3, enable Apple VendorID Spoofing under More Settings → Connection Settings and restart Bluetooth. The switch appears under Audio and Routing after the earbuds report the setting.
   - **Gestures & Tones**: Customize press speed, press-and-hold duration, stem swipe volume, tone volume, single-earbud ANC, and sleep auto-pause.
   - **Ear Detection**: Auto-pauses media when one earbud is removed and resumes when reinserted. Only resumes media paused by HyperPods-XL without overriding manual pauses.
 - **Conversational Awareness**

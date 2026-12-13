@@ -31,7 +31,7 @@ internal fun LazyListScope.miuixSettingsPageContent(
     when {
         page.startsWith("control/") -> controlChoices(state, page.substringAfter('/').toIntOrNull())
         page.startsWith("call/") -> callChoices(state, page.substringAfter('/'))
-        page == "audio" -> audioSettings(state, onSystemBluetooth, navigate)
+        page == "audio" -> audioSettings(state, onSystemBluetooth, navigate, strings)
         page == "controls" -> gestureSettings(state, navigate)
         page == "accessibility" -> accessibilitySettings(state, navigate)
         page == "spatial" -> spatialSettings(state, strings)
@@ -44,7 +44,7 @@ internal fun LazyListScope.miuixSettingsPageContent(
     }
 }
 
-private fun LazyListScope.audioSettings(state: PodsState, onSystemBluetooth: () -> Unit, navigate: (String) -> Unit) {
+private fun LazyListScope.audioSettings(state: PodsState, onSystemBluetooth: () -> Unit, navigate: (String) -> Unit, strings: Strings) {
     SettingsCatalog.audioSectionOrder.forEach { key ->
         when (key) {
             "equalizer" -> state.equalizer?.takeIf { it.size >= 4 }?.let { equalizer ->
@@ -71,6 +71,8 @@ private fun LazyListScope.audioSettings(state: PodsState, onSystemBluetooth: () 
                     miuixFootnote("personalizedVolumeHelp", "根据所处环境调整整体音量。")
                 if (group == SettingsCatalog.conversationAwareness && 0x28 in state.controls)
                     miuixFootnote("conversationAwarenessHelp", "开始与他人讲话时降低媒体音量并减少背景噪声。")
+                if (group == SettingsCatalog.loudSoundReduction && SettingsCatalog.loudSoundReductionAvailable(state))
+                    miuixFootnote("loudSoundReductionHelp", strings(R.string.loud_sound_reduction_footnote))
             }
         }
     }

@@ -6,6 +6,7 @@ import io.github.leset0ng.hyperpodsxl.device.SpatialMode
 import io.github.leset0ng.hyperpodsxl.device.SpatialState
 import io.github.leset0ng.hyperpodsxl.device.Controls
 import io.github.leset0ng.hyperpodsxl.i18n.TestStrings
+import io.github.leset0ng.hyperpodsxl.protocol.ControlCommands
 import io.github.leset0ng.hyperpodsxl.protocol.Event
 import io.github.leset0ng.hyperpodsxl.protocol.Reading
 import io.github.leset0ng.hyperpodsxl.protocol.WearState
@@ -51,6 +52,54 @@ class DeviceUiStateTest {
         assertFalse(SettingsToggle.AUTO_CONNECT.checked(PodsState(autoConnect = false)))
         assertTrue(SettingsToggle.STATUS_BAR_BATTERY.checked(PodsState(statusBarBattery = true)))
         assertFalse(SettingsToggle.STATUS_BAR_BATTERY.checked(PodsState(statusBarBattery = false)))
+    }
+
+    @Test fun loudSoundReductionRequiresVendorSpoofAndAValidLiveReadback() {
+        val id = ControlCommands.LOUD_SOUND_REDUCTION
+        val group = SettingsCatalog.loudSoundReduction
+        val state = PodsState(connected = true, vendorSpoof = true, cachedControls = mapOf(id to listOf(1)))
+        for (hidden in listOf(
+            state,
+            state.copy(vendorSpoof = false, controls = mapOf(id to listOf(1))),
+            state.copy(controls = mapOf(id to emptyList())),
+            state.copy(controls = mapOf(id to listOf(0))),
+            state.copy(controls = mapOf(id to listOf(3))),
+            state.copy(controls = mapOf(id to listOf(1, 2))),
+        )) {
+            assertFalse(SettingsCatalog.loudSoundReductionAvailable(hidden))
+            assertTrue(SettingsCatalog.availableControls(hidden, group).isEmpty())
+        }
+        for (value in 1..2) {
+            val live = state.copy(controls = mapOf(id to listOf(value)))
+            assertTrue(SettingsCatalog.loudSoundReductionAvailable(live))
+            val spec = SettingsCatalog.availableControls(live, group).single()
+            assertEquals(id, spec.id)
+            assertTrue(spec.toggle)
+            assertTrue(SettingsCatalog.controlEnabled(live, spec))
+            assertFalse(SettingsCatalog.controlEnabled(live.copy(pending = setOf(id)), spec))
+            assertFalse(SettingsCatalog.controlEnabled(live.copy(connected = false), spec))
+            assertFalse(SettingsCatalog.controlEnabled(live.copy(controlRefreshUntil = 1), spec))
+        }
+    }
+
+    @Test fun pendingReadbackRetainsConversationAwarenessButNeverRestoresStaleLoudSoundReduction() {
+        val id = ControlCommands.LOUD_SOUND_REDUCTION
+        val confirmed = mapOf(0x28 to listOf(1), id to listOf(2))
+        val state = PodsState(connected = true, vendorSpoof = true, pending = setOf(0x28))
+        assertEquals(mapOf(0x28 to listOf(1)), SettingsCatalog.controlsDuringReadback(state, confirmed))
+        val live = state.copy(controls = mapOf(id to listOf(1)))
+        assertEquals(mapOf(0x28 to listOf(1), id to listOf(1)), SettingsCatalog.controlsDuringReadback(live, confirmed))
+    }
+
+    @Test fun loudSoundReductionFollowsConversationAwarenessInBothAudioSettingsPages() {
+        val group = SettingsCatalog.loudSoundReduction
+        assertTrue(group in SettingsCatalog.audioControlGroups)
+        val order = SettingsCatalog.audioSectionOrder
+        assertEquals(group.key, order[order.indexOf(SettingsCatalog.conversationAwareness.key) + 1])
+        assertEquals(SettingsPage.AUDIO.route, SettingsCatalog.parentRoute(SettingsCatalog.controlRoute(group.controlIds.single())))
+        val spec = Controls.all.single { it.id == ControlCommands.LOUD_SOUND_REDUCTION }
+        assertEquals("Loud Sound Reduction", SettingsCatalog.toggleTitle(spec, TestStrings.english))
+        assertEquals("降低高音量", SettingsCatalog.toggleTitle(spec, TestStrings.chinese))
     }
 
     @Test fun settingsRoutesPreserveExternalAliasesAndDeviceSpecificTitles() {

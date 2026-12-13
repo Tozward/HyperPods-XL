@@ -400,6 +400,7 @@ object DeviceRepository {
         app.getSharedPreferences("app", Context.MODE_PRIVATE).edit().putBoolean("vendorSpoof", enabled).apply()
         update { it.copy(vendorSpoof = enabled) }
         FrameworkBridge.publish()
+        syncConfig()
         message(R.string.vendor_spoof_restart_bluetooth_hint)
     }
     fun setSmartRouting(enabled: Boolean) {
