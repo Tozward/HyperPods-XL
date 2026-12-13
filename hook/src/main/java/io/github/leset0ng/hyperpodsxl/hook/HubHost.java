@@ -381,6 +381,14 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
                 @Override public void onDisconnected(long session, String addr) {
                     host.controlSession.onNativeDisconnected(session, addr);
                 }
+
+                @Override public boolean isDirectSocket(android.bluetooth.BluetoothSocket socket) {
+                    return host.controlSession.isDirectSocket(socket);
+                }
+
+                @Override public boolean onNativeConnecting(String addr) {
+                    return host.controlSession.onNativeConnecting(addr);
+                }
             });
         }
         instance = host;

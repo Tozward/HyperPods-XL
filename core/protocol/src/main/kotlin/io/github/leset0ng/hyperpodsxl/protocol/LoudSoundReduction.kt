@@ -9,6 +9,41 @@ import java.io.OutputStream
 object LoudSoundReduction {
     const val PSM = 0x001f
     private const val HANDLE: Byte = 0x1b
+    private const val LOCAL_MTU = 512
+    private const val OP_ERROR_RSP: Byte = 0x01
+    private const val ERR_INVALID_HANDLE: Byte = 0x01
+    private const val ERR_REQUEST_NOT_SUPPORTED: Byte = 0x06
+    private const val ERR_ATTRIBUTE_NOT_FOUND: Byte = 0x0A
+
+    /**
+     * Answers ATT requests sent by AirPods on a shared BR/EDR ATT bearer (PSM 0x1F).
+     * AirPods firmware 9A348+ opens the bearer itself when Apple VendorID is present and waits
+     * up to the 30s ATT transaction timeout if requests go unanswered.
+     */
+    @JvmStatic
+    fun respondToPeer(pdu: ByteArray): ByteArray? {
+        if (pdu.isEmpty()) return null
+        val opcode = pdu[0].toInt() and 0xff
+        val handle = if (pdu.size >= 3) {
+            (pdu[1].toInt() and 0xff) or ((pdu[2].toInt() and 0xff) shl 8)
+        } else 0
+        fun error(code: Byte) = byteArrayOf(
+            OP_ERROR_RSP,
+            opcode.toByte(),
+            (handle and 0xff).toByte(),
+            ((handle ushr 8) and 0xff).toByte(),
+            code,
+        )
+        fun errorZero(code: Byte) = byteArrayOf(OP_ERROR_RSP, opcode.toByte(), 0, 0, code)
+        return when (opcode) {
+            0x02 -> byteArrayOf(0x03, (LOCAL_MTU and 0xff).toByte(), (LOCAL_MTU ushr 8).toByte())
+            0x04, 0x06, 0x08, 0x10 -> error(ERR_ATTRIBUTE_NOT_FOUND)
+            0x0a, 0x0c, 0x12, 0x16 -> error(ERR_INVALID_HANDLE)
+            0x0e, 0x18, 0x20 -> errorZero(ERR_REQUEST_NOT_SUPPORTED)
+            0x1d -> byteArrayOf(0x1e)
+            else -> null
+        }
+    }
 
     @JvmStatic
     fun supported(model: String): Boolean = when (model) {

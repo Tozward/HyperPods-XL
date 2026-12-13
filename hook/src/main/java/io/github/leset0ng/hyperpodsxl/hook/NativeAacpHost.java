@@ -24,6 +24,8 @@ final class NativeAacpHost {
         void onConnected(long session, String address);
         void onPacket(long session, String address, byte[] packet);
         void onDisconnected(long session, String address);
+        default boolean isDirectSocket(BluetoothSocket socket) { return false; }
+        default boolean onNativeConnecting(String address) { return false; }
     }
 
     private final Context context;
@@ -88,6 +90,13 @@ final class NativeAacpHost {
                 return host.wrap(socket, source);
             });
         }
+        module.hook(BluetoothSocket.class.getMethod("connect")).intercept(chain -> {
+            BluetoothSocket socket = (BluetoothSocket) chain.getThisObject();
+            if (host.beforeNativeConnect(socket)) {
+                try { Thread.sleep(60L); } catch (InterruptedException ignored) {}
+            }
+            return chain.proceed();
+        });
         module.hook(BluetoothSocket.class.getMethod("close")).intercept(chain -> {
             BluetoothSocket socket = (BluetoothSocket) chain.getThisObject();
             if (host.shouldKeepStandbySocket(socket)) {
@@ -318,6 +327,22 @@ final class NativeAacpHost {
         }
     }
 
+    private boolean beforeNativeConnect(BluetoothSocket socket) {
+        if (closed || !ReloadLifecycle.isActive() || socket == null || address.isEmpty()) return false;
+        HostListener host = hostListener;
+        if (host == null || host.isDirectSocket(socket)) return false;
+        try {
+            if (socket.getConnectionType() != BluetoothSocket.TYPE_L2CAP || socket.getRemoteDevice() == null
+                || !address.equalsIgnoreCase(socket.getRemoteDevice().getAddress())
+                || (int) port.invoke(socket) != Aacp.PSM) {
+                return false;
+            }
+            return host.onNativeConnecting(address);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+            return false;
+        }
+    }
+
     private synchronized void observe(BluetoothSocket socket, boolean connecting) {
         if (link != null && link.socket == socket) return;
         if (closed || !ReloadLifecycle.isActive() || address.isEmpty() || (!connecting && !socket.isConnected())) return;
@@ -327,6 +352,7 @@ final class NativeAacpHost {
             forgetLink();
             standbyAllowed = true;
             link = new Link(socket, ++sequence);
+            DiagnosticLog.i(TAG, "Observed HyperOS native L2CAP socket id=" + link.id);
             send(true, null);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             DiagnosticLog.w(TAG, "Native AACP socket unavailable", error);

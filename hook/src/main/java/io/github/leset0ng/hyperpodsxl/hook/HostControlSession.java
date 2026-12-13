@@ -97,6 +97,7 @@ final class HostControlSession {
     private final SpatialBridgeClient spatialClient;
     private final Listener listener;
     private final OnDemandRoutingPolicy wakePolicy;
+    private final AttBearerHost attBearer;
 
     private final HandlerThread ioThread;
     private final Handler ioHandler;
@@ -126,6 +127,8 @@ final class HostControlSession {
     private volatile long nativeSession;
     private volatile long directSession;
     private volatile BluetoothSocket directSocket;
+    private volatile BluetoothSocket yieldedDirectSocket;
+    private volatile long nativeConnectingUntil;
     private volatile Thread directReadThread;
     private volatile boolean directSettingsReady;
     private volatile boolean nativeReopening;
@@ -229,6 +232,7 @@ final class HostControlSession {
         this.nativeAacp = nativeAacp;
         this.spatialClient = spatialClient;
         this.wakePolicy = wakePolicy;
+        this.attBearer = new AttBearerHost(this.context);
         this.listener = listener;
         try {
             isConnectedMethod = BluetoothDevice.class.getMethod("isConnected");
@@ -352,6 +356,21 @@ final class HostControlSession {
     }
 
     // NativeAacpHost callbacks (same-process)
+
+    boolean isDirectSocket(BluetoothSocket socket) {
+        return socket != null && directSocket == socket;
+    }
+
+    boolean onNativeConnecting(String targetAddress) {
+        if (closed || !matchesBound(targetAddress)) return false;
+        nativeConnectingUntil = SystemClock.elapsedRealtime() + 5000L;
+        BluetoothSocket sock = directSocket;
+        if (sock == null) return false;
+        yieldedDirectSocket = sock;
+        DiagnosticLog.i(TAG, "Yielding Direct L2CAP to HyperOS native L2CAP");
+        closeDirectSocket();
+        return true;
+    }
 
     void onNativeConnected(long session, String targetAddress) {
         if (closed || !matchesBound(targetAddress)) return;
@@ -763,6 +782,11 @@ final class HostControlSession {
 
     private void tryConnectDirect() {
         if (closed || nativeAttached || directSocket != null) return;
+        long nowWait = nativeConnectingUntil - SystemClock.elapsedRealtime();
+        if (nowWait > 0L) {
+            scheduleConnect(Math.min(nowWait, 1000L));
+            return;
+        }
         String targetAddr;
         synchronized (stateLock) {
             targetAddr = address;
@@ -828,6 +852,7 @@ final class HostControlSession {
         BluetoothSocket opened;
         try {
             opened = createL2capSocket(adapter, device, Aacp.PSM, AACP_UUID);
+            DiagnosticLog.i(TAG, "Direct L2CAP connecting onDemand=" + isOnDemandWake + " page=" + isOnDemandPage);
         } catch (IOException error) {
             DiagnosticLog.w(TAG, "Direct L2CAP socket creation failed", error);
             return;
@@ -862,6 +887,7 @@ final class HostControlSession {
             socket.connect();
             ioHandler.removeCallbacks(pageTimeoutTask);
             if (closed || nativeAttached) return;
+            DiagnosticLog.i(TAG, "Direct L2CAP connected session=" + session);
 
             synchronized (wakePolicy) {
                 wakePolicy.onPageSucceeded(SystemClock.elapsedRealtime());
@@ -888,6 +914,7 @@ final class HostControlSession {
             watchdogTask = () -> {
                 if (closed || directSocket != socket || settled.get()) return;
                 if (!received.get()) {
+                    DiagnosticLog.w(TAG, "Direct L2CAP silent handshake timeout session=" + session);
                     silent.set(true);
                     closeQuietly(socket);
                 }
@@ -912,7 +939,11 @@ final class HostControlSession {
             }
         } catch (Exception error) {
             if (closed) return;
-            if (activePageAttempt) {
+            boolean yieldedToNative = yieldedDirectSocket == socket;
+            if (yieldedToNative) {
+                yieldedDirectSocket = null;
+                activePageAttempt = false;
+            } else if (activePageAttempt) {
                 activePageAttempt = false;
                 synchronized (wakePolicy) {
                     wakePolicy.onPageFailed(SystemClock.elapsedRealtime());
@@ -931,7 +962,7 @@ final class HostControlSession {
                 }
                 listener.onPageFailed();
             }
-            handleDisconnected(error.getMessage());
+            handleDisconnected(yieldedToNative ? "Yielded to native AACP" : error.getMessage());
         } finally {
             ioHandler.removeCallbacks(pageTimeoutTask);
             if (watchdogTask != null) ioHandler.removeCallbacks(watchdogTask);
@@ -940,8 +971,14 @@ final class HostControlSession {
                 directSocket = null;
                 directSettingsReady = false;
             }
+            if (yieldedDirectSocket == socket) {
+                yieldedDirectSocket = null;
+            }
             if (!closed && !nativeAttached) {
-                if (silent.get() && silentRetries < SILENT_RETRIES) {
+                long nativeWait = nativeConnectingUntil - SystemClock.elapsedRealtime();
+                if (nativeWait > 0L) {
+                    scheduleConnect(nativeWait + 200L);
+                } else if (silent.get() && silentRetries < SILENT_RETRIES) {
                     long backoff = 2000L << silentRetries++;
                     scheduleConnect(backoff);
                 } else {
@@ -968,6 +1005,7 @@ final class HostControlSession {
             }
         }
         listener.onConnectionChanged(true, wasReadback);
+        attBearer.start(address);
         startLoudSoundRequest(null, false);
         listener.onStateChanged();
         return wasReadback;
@@ -996,6 +1034,7 @@ final class HostControlSession {
         listener.onConnectionChanged(false, preserved[0]);
         listener.onStateChanged();
         if (!preserved[0]) {
+            attBearer.stop();
             DiagnosticLog.i(TAG, "Host AACP disconnected: " + (reason == null ? "closed" : reason));
         }
     }
@@ -1208,22 +1247,15 @@ final class HostControlSession {
         @Override public void run() {
             Integer value = null;
             try {
-                BluetoothAdapter adapter = context.getSystemService(BluetoothManager.class).getAdapter();
-                if (adapter == null || !adapter.isEnabled()) return;
-                socket = createL2capSocket(adapter, adapter.getRemoteDevice(deviceAddress),
-                    LoudSoundReduction.PSM, new UUID(0, 0));
-                synchronized (stateLock) {
-                    if (loudSoundRequest != this) return;
-                }
-                socket.connect();
                 synchronized (stateLock) {
                     if (loudSoundRequest != this || !canUseLoudSoundLocked()) return;
                 }
-                value = LoudSoundReduction.exchange(socket.getInputStream(), socket.getOutputStream(), target);
+                value = attBearer.exchangeLoudSound(deviceAddress, target,
+                    (adapter, addr) -> createL2capSocket(adapter, adapter.getRemoteDevice(addr),
+                        LoudSoundReduction.PSM, new UUID(0, 0)));
             } catch (IOException | RuntimeException error) {
                 DiagnosticLog.w(TAG, "Loud Sound Reduction ATT exchange failed", error);
             } finally {
-                closeQuietly(socket);
                 finish(value);
             }
         }
@@ -1382,6 +1414,7 @@ final class HostControlSession {
             context.unregisterReceiver(btReceiver);
         } catch (RuntimeException ignored) {}
         closeDirectSocket();
+        attBearer.stop();
         Thread rx = directReadThread;
         if (rx != null) rx.interrupt();
         ioThread.quitSafely();

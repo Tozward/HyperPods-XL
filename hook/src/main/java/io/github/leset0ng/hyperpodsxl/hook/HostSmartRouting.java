@@ -369,6 +369,7 @@ final class HostSmartRouting {
             if (!isActive()) return;
             String selfMac = localBluetoothMac();
             List<SmartRoutingAction> actions = policy.onConnectedDevices(selfMac, event, localDeviceName());
+            DiagnosticLog.i(TAG, "SmartRouting peers=" + event.getDevices().size() + " actions=" + actions.size());
             peersSeen = true;
             bridge.onSmartRoutingStateChanged();
             dispatch(actions);
@@ -418,6 +419,9 @@ final class HostSmartRouting {
             boolean suppressYield = remoteEvent && SystemClock.elapsedRealtime() < takeOverGraceUntil;
             boolean localAudio = isAudioConnected() && SystemClock.elapsedRealtime() >= disconnectPendingUntil;
             List<SmartRoutingAction> actions = policy.onAudioSource(selfMac, event, localAudio, suppressYield);
+            DiagnosticLog.i(TAG, "SmartRouting audioSource state=" + event.getState()
+                + " mac=" + event.getMac() + " localAudio=" + localAudio
+                + " suppressYield=" + suppressYield + " actions=" + actions.size());
             SmartRoutingSnapshot snap = policy.snapshot(selfMac);
             if (snap.getYieldedToPeer()) {
                 synchronized (wakePolicy) { wakePolicy.onYielded(SystemClock.elapsedRealtime()); }
@@ -434,6 +438,13 @@ final class HostSmartRouting {
             if (!isActive()) return;
             String selfMac = localBluetoothMac();
             List<SmartRoutingAction> actions = policy.onSmartRouting(event);
+            DiagnosticLog.i(TAG, "SmartRouting rx sender=" + event.getSenderMac()
+                + " hijackReq=" + event.getHijackRequest()
+                + " rxScore=" + event.getAudioRoutingScore()
+                + " rxCat=" + event.getOtherDeviceAudioCategory()
+                + " setOwnFalse=" + event.getSetOwnershipToFalse()
+                + " localScore=" + hostAudioScore
+                + " actions=" + actions.size());
             SmartRoutingSnapshot snap = policy.snapshot(selfMac);
             if (snap.getYieldedToPeer()) {
                 synchronized (wakePolicy) { wakePolicy.onYielded(SystemClock.elapsedRealtime()); }
@@ -524,6 +535,7 @@ final class HostSmartRouting {
 
     void onHostAudioActivity(int audioScore, boolean enteringCall) {
         onMain(() -> {
+            int prevScore = hostAudioScore;
             int normalizedScore = Math.max(audioScore, SmartRoutingCodec.SCORE_IDLE);
             hostAudioScore = normalizedScore;
             boolean streaming = normalizedScore >= SmartRoutingCodec.SCORE_HIJACK_MIN;
@@ -535,6 +547,10 @@ final class HostSmartRouting {
                     localDeviceName(),
                     streaming ? "android.media" : "NA"
                 );
+                if (prevScore != normalizedScore) {
+                    DiagnosticLog.i(TAG, "SmartRouting localScore " + prevScore + "->" + normalizedScore
+                        + " updates=" + scoreUpdates.size());
+                }
                 if (!scoreUpdates.isEmpty()) {
                     dispatch(scoreUpdates);
                 }
@@ -807,7 +823,9 @@ final class HostSmartRouting {
             for (SmartRoutingAction action : async) {
                 if (action instanceof SmartRoutingAction.Send send) {
                     for (byte[] packet : send.getPackets()) {
-                        bridge.writeAacp(packet);
+                        if (!bridge.writeAacp(packet)) {
+                            DiagnosticLog.w(TAG, "SmartRouting AACP write failed len=" + (packet == null ? 0 : packet.length));
+                        }
                     }
                     sentPackets = true;
                 } else if (action instanceof SmartRoutingAction.DisconnectAudio) {

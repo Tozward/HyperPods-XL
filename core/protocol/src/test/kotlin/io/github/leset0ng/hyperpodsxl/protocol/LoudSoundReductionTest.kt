@@ -72,4 +72,14 @@ class LoudSoundReductionTest {
             assertFalse(LoudSoundReduction.supported(model))
         }
     }
+
+    @Test fun peerAttRequestsReceiveExpectedResponses() {
+        assertEquals(listOf<Byte>(0x03, 0x00, 0x02), LoudSoundReduction.respondToPeer(byteArrayOf(0x02, 0x17, 0x00))?.toList())
+        assertEquals(listOf<Byte>(0x01, 0x10, 0x01, 0x00, 0x0a), LoudSoundReduction.respondToPeer(byteArrayOf(0x10, 0x01, 0x00))?.toList())
+        assertEquals(listOf<Byte>(0x01, 0x0a, 0x1b, 0x00, 0x01), LoudSoundReduction.respondToPeer(byteArrayOf(0x0a, 0x1b, 0x00))?.toList())
+        assertEquals(listOf<Byte>(0x01, 0x0e, 0x00, 0x00, 0x06), LoudSoundReduction.respondToPeer(byteArrayOf(0x0e, 0x01, 0x00))?.toList())
+        assertEquals(listOf<Byte>(0x1e), LoudSoundReduction.respondToPeer(byteArrayOf(0x1d, 0x1b, 0x00, 0x01))?.toList())
+        assertEquals(null, LoudSoundReduction.respondToPeer(byteArrayOf(0x0b, 0x01)))
+        assertEquals(null, LoudSoundReduction.respondToPeer(byteArrayOf()))
+    }
 }
