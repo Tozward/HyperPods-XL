@@ -1,6 +1,6 @@
 # 文档索引
 
-本目录收录 HyperPods-X 的架构设计、技术实现细节、真机适配基线与维护流程文档。
+本目录收录 HyperPods-XL 的架构设计、技术实现细节、真机适配基线与维护流程文档。
 
 ---
 
@@ -48,7 +48,7 @@
 - [工程规范化计划](plans/ENGINEERING-PLAN.md)涵盖 CI、代码结构与 AACP 迁移。
 - [对话感知适配计划](plans/CONVERSATION-AWARENESS-PLAN.md)记录独立音轨调节和复杂场景的验证进度。
 
-早期立项、状态中心迁移和空间音频调研见 [v0.5.1 文档归档](https://github.com/YeFeng233/HyperPods-X/tree/v0.5.1/docs/archive)。
+早期立项、状态中心迁移和空间音频调研见 [v0.5.1 文档归档](https://github.com/YeFeng233/HyperPods-XL/tree/v0.5.1/docs/archive)。
 
 ---
 

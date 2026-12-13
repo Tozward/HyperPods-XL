@@ -2,7 +2,7 @@
 <resources>
     <string name="app_language">应用语言</string>
     <string name="language_follow_system">跟随系统</string>
-    <string name="language_description">选择 HyperPods-X 的显示语言，或跟随系统语言。更改立即生效。</string>
+    <string name="language_description">选择 HyperPods-XL 的显示语言，或跟随系统语言。更改立即生效。</string>
     <string name="list_separator">、</string>
     <string name="diagnostic_separator">；</string>
     <string name="capability_failed">✗ %1$s：%2$s</string>
@@ -157,9 +157,9 @@
     <string name="ear_detection_play_sent">"佩戴检测：已发送恢复播放"</string>
     <string name="ear_detection_command_failed">"佩戴检测：媒体指令失败 %1$s"</string>
     <string name="module_service_disconnected">"模块服务已断开"</string>
-    <string name="enable_module_first">"请先在 LSPosed 中启用 HyperPods-X"</string>
+    <string name="enable_module_first">"请先在 LSPosed 中启用 HyperPods-XL"</string>
     <string name="scope_authorized_checking">"作用域已授权，正在检查宿主加载状态"</string>
-    <string name="native_scope_description">"在 LSPosed 中授权 HyperPods-X 的系统作用域"</string>
+    <string name="native_scope_description">"在 LSPosed 中授权 HyperPods-XL 的系统作用域"</string>
     <string name="external_bridge">"第三方应用接入"</string>
     <string name="external_bridge_description">"允许获授附近设备权限的应用读取电量和切换聆听模式。"</string>
     <string name="module_service_wait_reconnect">"模块服务已断开，等待重新连接"</string>
@@ -432,12 +432,12 @@
     <string name="connection_step_pair">"1. 在系统中配对"</string>
     <string name="connection_step_pair_description">"打开充电盒，在系统蓝牙中连接 AirPods"</string>
     <string name="connection_step_reconnect">"2. 重新连接控制通道"</string>
-    <string name="connection_step_connect">"2. 连接 HyperPods-X"</string>
+    <string name="connection_step_connect">"2. 连接 HyperPods-XL"</string>
     <string name="connection_step_permissions">"授予附近设备与位置权限后读取电量和耳机设置"</string>
     <string name="current_status">"当前状态"</string>
     <string name="choose_earbuds">"选择耳机"</string>
     <string name="use_paired_earbuds">"使用这副已配对的耳机"</string>
-    <string name="connection_help_description">"系统蓝牙负责音频连接；HyperPods-X 负责读取电量和耳机控制。请允许应用后台运行，并在 LSPosed 中启用系统设置和小米蓝牙作用域。"</string>
+    <string name="connection_help_description">"系统蓝牙负责音频连接；HyperPods-XL 负责读取电量和耳机控制。请允许应用后台运行，并在 LSPosed 中启用系统设置和小米蓝牙作用域。"</string>
     <string name="calibration">"校准"</string>
     <string name="calibration_turn_right">"向右转头约 30°"</string>
     <string name="calibration_look_up">"抬头约 25°"</string>
@@ -529,7 +529,7 @@
     <string name="version">"版本"</string>
     <string name="no_app_to_open_link">"没有可打开此链接的应用。"</string>
     <string name="view_source">"查看源代码"</string>
-    <string name="about_hyperpods">"关于 HyperPods-X"</string>
+    <string name="about_hyperpods">"关于 HyperPods-XL"</string>
     <string name="action_failed">"未能完成操作"</string>
     <string name="ok">"好"</string>
     <string name="earbud_setting_update_failed">"无法更新耳机设置，请重试。"</string>

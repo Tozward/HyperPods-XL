@@ -1,10 +1,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <permission android:name="com.hyper.podsrx.permission.NATIVE_POPUP" android:protectionLevel="signature" />
-    <uses-permission android:name="com.hyper.podsrx.permission.NATIVE_POPUP" />
-    <permission android:name="com.hyper.podsrx.permission.SPATIAL" android:protectionLevel="signature" />
-    <uses-permission android:name="com.hyper.podsrx.permission.SPATIAL" />
-    <permission android:name="com.hyper.podsrx.permission.DIAGNOSTICS" android:protectionLevel="signature" />
-    <uses-permission android:name="com.hyper.podsrx.permission.DIAGNOSTICS" />
+    <permission android:name="io.github.leset0ng.hyperpodsxl.permission.NATIVE_POPUP" android:protectionLevel="signature" />
+    <uses-permission android:name="io.github.leset0ng.hyperpodsxl.permission.NATIVE_POPUP" />
+    <permission android:name="io.github.leset0ng.hyperpodsxl.permission.SPATIAL" android:protectionLevel="signature" />
+    <uses-permission android:name="io.github.leset0ng.hyperpodsxl.permission.SPATIAL" />
+    <permission android:name="io.github.leset0ng.hyperpodsxl.permission.DIAGNOSTICS" android:protectionLevel="signature" />
+    <uses-permission android:name="io.github.leset0ng.hyperpodsxl.permission.DIAGNOSTICS" />
     <uses-feature android:name="android.hardware.bluetooth" android:required="true" />
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="true" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />

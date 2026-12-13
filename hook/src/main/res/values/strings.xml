@@ -33,7 +33,7 @@
     <string name="hook_media_bridge_response_timeout">"Media bridge response timed out"</string>
     <string name="hook_system_channel">"System channel"</string>
     <string name="hook_approximately">"About "</string>
-    <string name="hook_advanced_settings">"HyperPods-X Advanced Settings"</string>
+    <string name="hook_advanced_settings">"HyperPods-XL Advanced Settings"</string>
     <string name="hook_settings_summary">"View battery levels and advanced earbud settings"</string>
     <string name="hook_previous_reading">" (previous)"</string>
     <string name="hook_popup_preview">"Popup Preview"</string>

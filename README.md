@@ -1,19 +1,19 @@
-# HyperPods-X
+# HyperPods-XL
 
 [简体中文](README.md) | [English](README_EN.md)
 
-HyperPods-X 是面向小米 HyperOS 的 AirPods 系统级集成模块（Android 应用 + LSPosed 模块）。项目通过对接系统蓝牙、SystemUI 与设备互联接口并实现 Apple AACP 协议，在澎湃 OS 上提供原生开盖弹窗、超级岛实时电量、融合设备中心控制、动态头部追踪空间音频与双风格控制面板。
+HyperPods-XL 是面向小米 HyperOS 的 AirPods 系统级集成模块（Android 应用 + LSPosed 模块）。项目通过对接系统蓝牙、SystemUI 与设备互联接口并实现 Apple AACP 协议，在澎湃 OS 上提供原生开盖弹窗、超级岛实时电量、融合设备中心控制、动态头部追踪空间音频与双风格控制面板。
 
-[下载 Releases](https://github.com/YeFeng233/HyperPods-X/releases) · [CI 构建记录](https://github.com/YeFeng233/HyperPods-X/actions/workflows/build-release.yml) · [真机联调记录](docs/TEST-REPORT.md)
+[下载 Releases](https://github.com/leset0ng/HyperPods-XL/releases) · [CI 构建记录](https://github.com/leset0ng/HyperPods-XL/actions/workflows/build-release.yml) · [真机联调记录](docs/TEST-REPORT.md)
 
 ## 运行基线
 
 - 当前源码构建的 APK 最低要求 **Android 16（API 36）**。
 - **支持型号**：AirPods 5、AirPods Pro 3
 - **注入架构**：libxposed API 102，基于小米蓝牙宿主状态中心（Hub）持久化架构
-- **当前版本**：[1.0.0](docs/releases/v1.0.0.md)（包名 `com.hyper.podsrx`）
+- **当前版本**：1.1.0（包名 `io.github.leset0ng.hyperpodsxl`）
 
-> **0.5.0 架构说明**：0.5.0 起将 BLE 扫描、开合盖检测与原生弹窗调度迁入小米蓝牙宿主状态中心（Hub），以提升开盖响应速度并降低后台功耗。维护 fork 分支请参考 [0.5.0 发布说明](docs/releases/v0.5.0.md) 与 [状态中心迁移记录](https://github.com/YeFeng233/HyperPods-X/blob/v0.5.1/docs/archive/HOST-HUB-MIGRATION-PLAN.md)。
+> HyperPods-XL 是 [YeFeng233/HyperPods-X](https://github.com/YeFeng233/HyperPods-X) 的独立维护分支，基于上游 1.0.0 继续开发，不再向上游提交 PR。主要差异：Smart Routing 增强（隐身预热、接近预连接、自适应音量同步、零音量回接）与 Hub 寄生宿主架构迁移（AACP 控制会话、入耳检测、对话感知、空间音频追踪迁入宿主）。包名与签名均与上游不同，可与上游版本共存，但请勿在 LSPosed 中同时启用两者。
 
 ---
 
@@ -24,8 +24,8 @@ HyperPods-X 是面向小米 HyperOS 的 AirPods 系统级集成模块（Android 
   - 其他应用处于前台时，通过 SystemUI 超级岛显示左右耳独立电量。
   - 状态中心（Hub）常驻系统蓝牙进程，主应用退出后仍可响应开合盖与原生弹窗。
 - **系统级入口集成**
-  - **系统蓝牙设置直达**：点击系统蓝牙列表中 AirPods 右侧箭头，直接跳转至 HyperPods-X 配置页。
-  - **系统空间音频控制**：兼容设备的原生蓝牙详情页可切换固定声场与动态头部追踪，状态与 HyperPods-X 同步。
+  - **系统蓝牙设置直达**：点击系统蓝牙列表中 AirPods 右侧箭头，直接跳转至 HyperPods-XL 配置页。
+  - **系统空间音频控制**：兼容设备的原生蓝牙详情页可切换固定声场与动态头部追踪，状态与 HyperPods-XL 同步。
   - **融合设备中心卡片**：控制中心耳机大卡片支持电量查看、四档降噪模式切换与空间音频开关。
 - **双风格控制面板**
   - 内置 **miuix**（HyperOS 4 风格）与 **iOS**（Glasmio 玻璃拟态）两套界面，可在「更多设置 → 外观」中切换，配置与校准数据完全互通。
@@ -40,9 +40,9 @@ HyperPods-X 是面向小米 HyperOS 的 AirPods 系统级集成模块（Android 
 
 ## 空间音频与动态头追
 
-在 HyperOS 4 的 arm64 蓝牙宿主中，HyperPods-X 为已绑定且支持 AAC-ELD 的 AirPods 协商 48 kHz 立体声。空间音频在编码前调用系统 Dolby Audio Effect HAL。
+在 HyperOS 4 的 arm64 蓝牙宿主中，HyperPods-XL 为已绑定且支持 AAC-ELD 的 AirPods 协商 48 kHz 立体声。空间音频在编码前调用系统 Dolby Audio Effect HAL。
 
-HyperPods-X v0.6.0 的动态头部追踪已通过真机验证。
+HyperPods-XL v0.6.0 的动态头部追踪已通过真机验证。
 
 | 模式 | 行为说明 | 校准要求 |
 | --- | --- | --- |
@@ -58,8 +58,8 @@ HyperPods-X v0.6.0 的动态头部追踪已通过真机验证。
 
 ## 安装与配置
 
-1. **配对与安装**：在系统蓝牙中完成耳机配对，从 [Releases](https://github.com/YeFeng233/HyperPods-X/releases) 下载并安装最新 APK。
-2. **启用模块作用域**：在支持 libxposed API 102 的 LSPosed 中激活 HyperPods-X，并勾选以下作用域：
+1. **配对与安装**：在系统蓝牙中完成耳机配对，从 [Releases](https://github.com/leset0ng/HyperPods-XL/releases) 下载并安装最新 APK。
+2. **启用模块作用域**：在支持 libxposed API 102 的 LSPosed 中激活 HyperPods-XL，并勾选以下作用域：
    - **系统设置** (`com.android.settings`)
    - **系统界面** (`com.android.systemui`)
    - **蓝牙** (`com.android.bluetooth`)，负责 AAC-ELD 和 Dolby 空间音频
@@ -68,7 +68,7 @@ HyperPods-X v0.6.0 的动态头部追踪已通过真机验证。
    - **手机管家** (`com.miui.securitycenter`)
    - **音质音效** (`com.miui.misound`)
    > 首次启用蓝牙作用域或升级音频代码后，请关闭并重新打开系统蓝牙。其他作用域可在「更多设置」中点击「重启作用域」。
-3. **授予权限**：打开 HyperPods-X，授予「附近设备」与「通知」权限，并允许后台运行，以维持 AACP 控制通道、入耳检测与空间音频服务。
+3. **授予权限**：打开 HyperPods-XL，授予「附近设备」与「通知」权限，并允许后台运行，以维持 AACP 控制通道、入耳检测与空间音频服务。
 4. **连接使用**：点击「连接耳机」即可开始使用；后续可从 App 首页或系统蓝牙列表直接进入设置。
 
 如遇连接或开盖异常，可在任意界面的「更多设置 → 导出日志」生成排查日志包（ZIP），详见 [日志说明](docs/LOGS.md)。
@@ -114,7 +114,7 @@ miuix 快照来自 GitHub Packages。在用户级 `~/.gradle/gradle.properties` 
 ## 项目架构
 
 ```text
-HyperPods-X/
+HyperPods-XL/
 ├── core/
 │   ├── protocol/    # 纯 Kotlin 实现的协议编解码、广播解密、姿态解算与状态机（无 Android 依赖）
 │   └── wire/        # App 与系统宿主之间的 Binder IPC 契约与 Parcelable 定义
@@ -135,4 +135,4 @@ HyperPods-X/
 - 注入框架基于 [libxposed](https://github.com/libxposed)；
 - 姿态服务发现与运动数据解析参考了公开的 RTBuddy 及相关研究，完整清单见 [第三方开源声明](THIRD_PARTY.md)。
 
-项目源码采用 **GPL-3.0-or-later** 许可协议，详见 [LICENSE](LICENSE)。耳机外观素材版权归属见 [素材说明](docs/ARTWORK-SOURCES.md)。HyperPods-X 为独立开源项目，与 Apple Inc. 及小米集团无隶属关系。
+项目源码采用 **GPL-3.0-or-later** 许可协议，详见 [LICENSE](LICENSE)。耳机外观素材版权归属见 [素材说明](docs/ARTWORK-SOURCES.md)。HyperPods-XL 为独立开源项目，与 Apple Inc. 及小米集团无隶属关系。

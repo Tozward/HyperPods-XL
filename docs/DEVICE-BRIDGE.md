@@ -1,17 +1,17 @@
 # 第三方应用接入
 
-在 HyperPods-X 的「更多设置 → 系统集成 → 第三方应用接入」开启访问。此开关默认关闭。调用方需声明 `android.permission.BLUETOOTH_CONNECT` 并取得用户的「附近设备」授权。
+在 HyperPods-XL 的「更多设置 → 系统集成 → 第三方应用接入」开启访问。此开关默认关闭。调用方需声明 `android.permission.BLUETOOTH_CONNECT` 并取得用户的「附近设备」授权。
 
 ```xml
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <queries>
-        <provider android:authorities="com.hyper.podsrx.bridge" />
+        <provider android:authorities="io.github.leset0ng.hyperpodsxl.bridge" />
     </queries>
 </manifest>
 ```
 
-通过 `ContentResolver.call()` 在工作线程请求 `content://com.hyper.podsrx.bridge`。响应是 `Bundle`，包含 `api_version`（`Int`，当前为 `1`）和 `status`（`String`）。权限不足时 Android 抛出 `SecurityException`。开关关闭时返回 `disabled`。
+通过 `ContentResolver.call()` 在工作线程请求 `content://io.github.leset0ng.hyperpodsxl.bridge`。响应是 `Bundle`，包含 `api_version`（`Int`，当前为 `1`）和 `status`（`String`）。权限不足时 Android 抛出 `SecurityException`。开关关闭时返回 `disabled`。
 
 ## 读取设备状态
 
@@ -19,7 +19,7 @@
 
 | 字段 | 类型 | 含义 |
 | --- | --- | --- |
-| `device_bound` | `Boolean` | HyperPods-X 已绑定设备 |
+| `device_bound` | `Boolean` | HyperPods-XL 已绑定设备 |
 | `control_connected` | `Boolean` | 当前设备的 AACP 控制通道已连接 |
 | `batteries` | `Bundle` | `left`、`right`、`case` 分别对应左右耳与充电盒，只包含有可用读数的部件 |
 | `noise_mode` | `Int` | 耳机上报的聆听模式，未知时为 `0` |
@@ -54,7 +54,7 @@
 ## Kotlin 调用示例
 
 ```kotlin
-val bridge = Uri.parse("content://com.hyper.podsrx.bridge")
+val bridge = Uri.parse("content://io.github.leset0ng.hyperpodsxl.bridge")
 val resolver = context.contentResolver
 
 val state = resolver.call(bridge, "get_state", null, null)

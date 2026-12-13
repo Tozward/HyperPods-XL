@@ -1,6 +1,6 @@
 {
   global:
     native_init;
-    Java_com_hyper_podsrx_hook_BluetoothAudioNative_*;
+    Java_io_github_leset0ng_hyperpodsxl_hook_BluetoothAudioNative_*;
   local: *;
 };

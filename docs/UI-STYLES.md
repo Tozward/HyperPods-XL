@@ -1,6 +1,6 @@
 # miuix 与 iOS 双界面规范与构建指南
 
-HyperPods-X 提供两套原生级别的界面呈现：深度契合 HyperOS 视觉语言的 **miuix** 主题，以及基于 Glasmio 实现的精致 **iOS** 玻璃拟态主题。
+HyperPods-XL 提供两套原生级别的界面呈现：深度契合 HyperOS 视觉语言的 **miuix** 主题，以及基于 Glasmio 实现的精致 **iOS** 玻璃拟态主题。
 
 ---
 

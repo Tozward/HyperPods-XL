@@ -1,8 +1,8 @@
-# HyperPods-X Miuix UI guidelines
+# HyperPods-XL Miuix UI guidelines
 
 Read this file before changing the Miuix settings renderer. These guidelines
 adapt [Mishka's UI guidelines](https://github.com/YuKongA/Mishka/blob/bbd7960527d38c50b330a5e72ff93b605d1df644/docs/ui-guidelines.md)
-for the HyperPods-X settings interface.
+for the HyperPods-XL settings interface.
 
 - Keep routes, section order, capability filtering and labels in `SettingsCatalog`.
   Both themes render that catalog; the Miuix renderer owns no device settings.

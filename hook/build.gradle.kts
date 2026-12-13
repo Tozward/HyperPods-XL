@@ -1,6 +1,6 @@
 plugins { id("com.android.library") }
 android {
-    namespace = "com.hyper.podsrx.hook"
+    namespace = "io.github.leset0ng.hyperpodsxl.hook"
     compileSdk = 37
     ndkVersion = "27.1.12297006"
     defaultConfig {

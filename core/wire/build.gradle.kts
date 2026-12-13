@@ -1,6 +1,6 @@
 plugins { id("com.android.library") }
 android {
-    namespace = "com.hyper.podsrx.wire"
+    namespace = "io.github.leset0ng.hyperpodsxl.wire"
     compileSdk = 37
     defaultConfig { minSdk = 36 }
     compileOptions {

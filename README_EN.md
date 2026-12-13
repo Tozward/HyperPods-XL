@@ -1,19 +1,19 @@
-# HyperPods-X
+# HyperPods-XL
 
 [简体中文](README.md) | [English](README_EN.md)
 
-HyperPods-X is a system-level AirPods integration module (Android app + LSPosed module) for Xiaomi HyperOS. By hooking into System Bluetooth, SystemUI, and Device Interconnectivity interfaces alongside the Apple AACP protocol, it brings native open-case popups, HyperIsland battery indicators, Device Hub controls, dynamic head-tracking Spatial Audio, and a dual-style control panel to HyperOS.
+HyperPods-XL is a system-level AirPods integration module (Android app + LSPosed module) for Xiaomi HyperOS. By hooking into System Bluetooth, SystemUI, and Device Interconnectivity interfaces alongside the Apple AACP protocol, it brings native open-case popups, HyperIsland battery indicators, Device Hub controls, dynamic head-tracking Spatial Audio, and a dual-style control panel to HyperOS.
 
-[Releases](https://github.com/YeFeng233/HyperPods-X/releases) · [CI Builds](https://github.com/YeFeng233/HyperPods-X/actions/workflows/build-release.yml) · [Device Test Report](docs/TEST-REPORT.md)
+[Releases](https://github.com/leset0ng/HyperPods-XL/releases) · [CI Builds](https://github.com/leset0ng/HyperPods-XL/actions/workflows/build-release.yml) · [Device Test Report](docs/TEST-REPORT.md)
 
 ## Target Baseline
 
 - APKs built from the current source require **Android 16 (API 36)** or later.
 - **Supported Models**: AirPods 5, AirPods Pro 3
 - **Hook Architecture**: libxposed API 102, backed by a persistent Xiaomi Bluetooth Host Hub
-- **Current version** [1.0.0](docs/releases/v1.0.0.md) (`com.hyper.podsrx`)
+- **Current version** 1.1.0 (`io.github.leset0ng.hyperpodsxl`)
 
-> **0.5.0 Architecture Note**: Starting with 0.5.0, BLE scanning, lid open/close detection, and native popup scheduling run inside the Xiaomi Bluetooth Host Hub for faster popup latency and lower background power usage. If you maintain a fork, refer to the [v0.5.0 Release Notes](docs/releases/v0.5.0.md) and [Host Hub Migration Plan](https://github.com/YeFeng233/HyperPods-X/blob/v0.5.1/docs/archive/HOST-HUB-MIGRATION-PLAN.md).
+> HyperPods-XL is an independently maintained fork of [YeFeng233/HyperPods-X](https://github.com/YeFeng233/HyperPods-X), continuing from upstream 1.0.0 without contributing back. Key differences: enhanced Smart Routing (stealth pre-warm, proximity pre-connect, adaptive volume sync, reconnect at zero volume) and the parasitic host Hub migration (AACP control session, ear detection, conversation awareness and spatial tracking now run in the Bluetooth host). The package name and signing key differ from upstream, so both can be installed side by side, but do not enable both in LSPosed at once.
 
 ---
 
@@ -24,15 +24,15 @@ HyperPods-X is a system-level AirPods integration module (Android app + LSPosed 
   - Shows independent left/right earbud battery levels via SystemUI HyperIsland when other apps are in the foreground.
   - The Host Hub stays resident in the system Bluetooth process, keeping lid detection and native popups functional even after the main app exits.
 - **System-Level Integration**
-  - **Bluetooth Settings Direct Entry**: Tapping the detail arrow next to your AirPods in System Bluetooth Settings opens the HyperPods-X configuration screen directly.
-  - **System spatial audio controls** let you toggle fixed spatial audio and head tracking in the native Bluetooth details page for compatible devices. The controls reflect the same state as HyperPods-X.
+  - **Bluetooth Settings Direct Entry**: Tapping the detail arrow next to your AirPods in System Bluetooth Settings opens the HyperPods-XL configuration screen directly.
+  - **System spatial audio controls** let you toggle fixed spatial audio and head tracking in the native Bluetooth details page for compatible devices. The controls reflect the same state as HyperPods-XL.
   - **Device Hub Card**: Control Center's headset card supports battery monitoring, four-mode noise control switching, and Spatial Audio toggles.
 - **Dual UI Styles**
   - Ships with both **miuix** (HyperOS 4) and **iOS** (Glasmio glassmorphism) themes. Switch anytime in **More Settings → Appearance** with shared configuration and calibration data.
 - **Noise Control & Gesture Customization**
   - **Noise Control Modes**: Off, Transparency, Noise Cancellation, and continuous Adaptive Noise Control level adjustment (0–100).
   - **Gestures & Tones**: Customize press speed, press-and-hold duration, stem swipe volume, tone volume, single-earbud ANC, and sleep auto-pause.
-  - **Ear Detection**: Auto-pauses media when one earbud is removed and resumes when reinserted. Only resumes media paused by HyperPods-X without overriding manual pauses.
+  - **Ear Detection**: Auto-pauses media when one earbud is removed and resumes when reinserted. Only resumes media paused by HyperPods-XL without overriding manual pauses.
 - **Conversational Awareness**
   - Automatically lowers media volume when speech is detected and restores it smoothly afterward, preserving HyperOS per-app independent audio tracks.
 
@@ -40,9 +40,9 @@ HyperPods-X is a system-level AirPods integration module (Android app + LSPosed 
 
 ## Spatial Audio & Dynamic Head Tracking
 
-On arm64 HyperOS 4, HyperPods-X negotiates 48 kHz stereo AAC-ELD for the bound AirPods when they advertise support. The Bluetooth process runs the device's Dolby audio effect before encoding.
+On arm64 HyperOS 4, HyperPods-XL negotiates 48 kHz stereo AAC-ELD for the bound AirPods when they advertise support. The Bluetooth process runs the device's Dolby audio effect before encoding.
 
-On-device testing confirmed that dynamic head tracking works in HyperPods-X v0.6.0.
+On-device testing confirmed that dynamic head tracking works in HyperPods-XL v0.6.0.
 
 | Mode | Behavior | Calibration |
 | --- | --- | --- |
@@ -58,8 +58,8 @@ The renderer receives stereo PCM from the Bluetooth audio path. See [Spatial Aud
 
 ## Installation & Setup
 
-1. **Pair & Install**: Pair your AirPods in System Bluetooth Settings, then download and install the latest APK from [Releases](https://github.com/YeFeng233/HyperPods-X/releases).
-2. **Enable LSPosed Scopes**: Activate HyperPods-X in an LSPosed build supporting libxposed API 102 and select the following scopes:
+1. **Pair & Install**: Pair your AirPods in System Bluetooth Settings, then download and install the latest APK from [Releases](https://github.com/leset0ng/HyperPods-XL/releases).
+2. **Enable LSPosed Scopes**: Activate HyperPods-XL in an LSPosed build supporting libxposed API 102 and select the following scopes:
    - **Settings** (`com.android.settings`)
    - **System UI** (`com.android.systemui`)
    - **Bluetooth** (`com.android.bluetooth`) for AAC-ELD and Dolby spatial audio
@@ -68,7 +68,7 @@ The renderer receives stereo PCM from the Bluetooth audio path. See [Spatial Aud
    - **Security** (`com.miui.securitycenter`)
    - **Sound Effects** (`com.miui.misound`)
    > Toggle system Bluetooth off and on after enabling the Bluetooth scope or updating its audio code. Use **Restart Scopes** in **More Settings** for the remaining hosts.
-3. **Grant Permissions**: Open HyperPods-X, grant **Nearby Devices** and **Notifications** permissions, and allow unrestricted background execution for AACP control, ear detection, and Spatial Audio services.
+3. **Grant Permissions**: Open HyperPods-XL, grant **Nearby Devices** and **Notifications** permissions, and allow unrestricted background execution for AACP control, ear detection, and Spatial Audio services.
 4. **Connect**: Tap **Connect Earbuds** to begin. Afterwards, you can also open settings directly from System Bluetooth Settings.
 
 If you encounter connection or popup issues, generate a diagnostic bundle (ZIP) via **More Settings → Export Logs**. See [Logging Guide](docs/LOGS.md).
@@ -114,7 +114,7 @@ For build options and font fallbacks, see [UI Styles Build Guide](docs/UI-STYLES
 ## Project Architecture
 
 ```text
-HyperPods-X/
+HyperPods-XL/
 ├── core/
 │   ├── protocol/    # Pure Kotlin protocol codec, BLE decryption, attitude solver & state machine (no Android deps)
 │   └── wire/        # Binder IPC contracts and Parcelables between the app and system hosts
@@ -135,4 +135,4 @@ HyperPods-X/
 - Hook framework powered by [libxposed](https://github.com/libxposed).
 - Attitude service discovery and motion data parsing reference public RTBuddy research; see [Third-Party Notices](THIRD_PARTY.md) for the full list.
 
-Source code is licensed under **GPL-3.0-or-later**; see [LICENSE](LICENSE). For headset artwork licensing, see [Artwork Sources](docs/ARTWORK-SOURCES.md). HyperPods-X is an independent open-source project and is not affiliated with Apple Inc. or Xiaomi Corporation.
+Source code is licensed under **GPL-3.0-or-later**; see [LICENSE](LICENSE). For headset artwork licensing, see [Artwork Sources](docs/ARTWORK-SOURCES.md). HyperPods-XL is an independent open-source project and is not affiliated with Apple Inc. or Xiaomi Corporation.

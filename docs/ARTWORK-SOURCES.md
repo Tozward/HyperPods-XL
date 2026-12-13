@@ -89,6 +89,6 @@ version 1.85, activity `plugin.settings.java.JavaActivity`.
   so the selected disk, outer ring and circular hit region match in both themes.
 
 These OEM resources retain their original owners' rights and are excluded from
-HyperPods-X's GPL grant. Full APKs, decompiled code and device resource caches are
+HyperPods-XL's GPL grant. Full APKs, decompiled code and device resource caches are
 kept only in the ignored local research directory. Existing iOS photographs and
 listening symbols are unchanged.

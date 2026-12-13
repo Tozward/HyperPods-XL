@@ -1,6 +1,6 @@
 # Third-party sources
 
-HyperPods-X is distributed under GPL-3.0-or-later. The complete license is in `LICENSE`.
+HyperPods-XL is distributed under GPL-3.0-or-later. The complete license is in `LICENSE`.
 
 The optional iOS settings interface is adapted from NEORUAA/HyperPods-X PR #1,
 commit `ae9fa5ec8028e94e0dbbf8243228387756edd78e`, under GPL-3.0-or-later.
@@ -62,7 +62,7 @@ No dissector source code or artwork is included.
 The spatial-audio experiment uses factual RTBuddy/DEVMOTION wire-layout research
 from FIocker/aap-head-tracker and Untrosss/HeadTracker (GPL-3.0). The bounded
 protobuf reader, quaternion math and three-axis calibration are rewritten for
-HyperPods-X; no device-specific AirPods Pro 2 calibration constants are copied.
+HyperPods-XL; no device-specific AirPods Pro 2 calibration constants are copied.
 Relevant Untrosss/HeadTracker audited Git blobs:
 
 | Upstream file | Git blob SHA |
@@ -98,7 +98,7 @@ informed the new implementation. They preserve wire states 0=in-ear, 1=out,
 2=in-case, 3=disconnected and pause on FULL -> PARTIAL as well as removal of
 the last worn bud. The wire fields are primary/secondary, not fixed left/right.
 
-HyperPods-X rewrites this logic as a JVM-tested state machine and a main-thread
+HyperPods-XL rewrites this logic as a JVM-tested state machine and a main-thread
 Android adapter. It adds selected-device route and call guards, initial-report
 suppression, asynchronous pause acknowledgement, a five-minute resume limit,
 and resets on disable/disconnect. It does not copy LibrePods' profile
@@ -122,7 +122,7 @@ format: `ni.i` / `i.e` / `i90` send `AUTO_ANC_STRENGTH` (`0x2e`) as an integer
 byte, zero-padded to four value bytes. The integrated listening selector
 (`qr0.e`, `dd2`, `nd2`, `fd2`) places 0 toward transparency and 100 toward ANC.
 The separate allowed-noise slider (`cj`, `f9`) inverts that value as `100 - x`.
-HyperPods-X independently implements its Compose selector and accessible slider,
+HyperPods-XL independently implements its Compose selector and accessible slider,
 only sends on release, and confirms device readback rather than copying the
 upstream optimistic state update. On the target headset, writes of 40 and 60
 remained at 50, whereas 0, 100 and restoration to 50 were confirmed by readback.
@@ -145,7 +145,7 @@ the original LibrePods `main` implementation and the same locally inspected
 - APK classes `h90`, `ni.j`, and `i.e` confirm control values 1=on and 2=off;
   `n52` and `i` retain opcode `0x4b` and payload offset 3 (packet offset 9).
   The `yw1` service collector also handles active state 3 and end state 7.
-  Its `d52` media adapter directly adjusts `STREAM_MUSIC`; HyperPods-X does
+  Its `d52` media adapter directly adjusts `STREAM_MUSIC`; HyperPods-XL does
   not copy that volume-write and restore strategy.
 - APK initializer `i.f`, packet serializer `j.d`, and opcode/type classes
   `h70` / `k` inform the AACP 1.3 handshake
@@ -154,7 +154,7 @@ the original LibrePods `main` implementation and the same locally inspected
   subscription, and 200 ms initialization spacing. The model/feature tables
   `v4` / `yn` list A3441 among the AirPods 5 models with conversation awareness.
 - The public [AACP dissector](https://github.com/pabloaul/apple-wireshark/blob/main/plugins/aacp/aacp_parse_message.lua)
-  informs the little-endian payload length and subtype layout. HyperPods-X
+  informs the little-endian payload length and subtype layout. HyperPods-XL
   independently implements bounded framing, subtype validation, connection
   generations, duplicate handling, and cleanup policy.
 
@@ -183,7 +183,7 @@ commit `80aa7461df414470f379ebdfe540b2e8889fcbe2`, blob
 
 The adaptation retains continuous thumb travel and 0–100 strength mapping,
 drag handling, pressed-thumb animation and immediate updates as the value
-changes. HyperPods-X uses Miuix colors and its existing listening glyphs;
+changes. HyperPods-XL uses Miuix colors and its existing listening glyphs;
 adds accessibility, keyboard, RTL and cancellation handling; coalesces queued
 control writes; and keeps the sent target separate from device readback.
 It replaces the independent three-detent slider described in the 0.4.2 notes.
@@ -191,7 +191,7 @@ It replaces the independent three-detent slider described in the 0.4.2 notes.
 On the target phone, the installed LibrePods 2.0.0-alpha.3 sent intermediate
 `0x2e` values 51 through 62 without a matching control reply. A later connection
 still reported 50. A sent slider value therefore does not establish a matching
-readback or measured acoustic effect. HyperPods-X does not copy LibrePods'
+readback or measured acoustic effect. HyperPods-XL does not copy LibrePods'
 optimistic update into its confirmed device controls. No decompiled UI source
 is redistributed; this component derives from the public source linked above.
 The GPL license is included in `LICENSE` and the app's license assets.

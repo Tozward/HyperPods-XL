@@ -23,7 +23,7 @@ dependencyResolutionManagement {
         }
     }
 }
-rootProject.name = "HyperPods-X"
+rootProject.name = "HyperPods-XL"
 val localProperties = java.util.Properties().apply {
     providers.fileContents(layout.settingsDirectory.file("local.properties")).asText.orNull?.reader()?.use(::load)
 }

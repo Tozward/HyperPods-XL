@@ -66,7 +66,7 @@ flowchart LR
         Reader["HubReader (ContentProvider 快照 + HUB_CHANGED)"]
     end
 
-    subgraph App["com.hyper.podsrx (按需打开 · 无常驻服务)"]
+    subgraph App["io.github.leset0ng.hyperpodsxl (按需打开 · 无常驻服务)"]
         UI["Miuix / iOS UI & 校准向导 & AudioTrack 试听"]
         Bridge["DeviceBridgeProvider (薄代理)"]
     end

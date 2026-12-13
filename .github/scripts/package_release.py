@@ -46,7 +46,7 @@ def main():
         raise ValueError(f"APK signing certificate does not match this project: {sorted(certificates)}")
 
     metadata = json.loads((root / "app/build/outputs/apk/deviceTest/output-metadata.json").read_text())
-    if metadata["applicationId"] != "com.hyper.podsrx" or metadata["variantName"] != "deviceTest":
+    if metadata["applicationId"] != "io.github.leset0ng.hyperpodsxl" or metadata["variantName"] != "deviceTest":
         raise ValueError("Unexpected APK identity or build variant")
     if len(metadata["elements"]) != 1 or metadata["elements"][0]["versionName"] != version + apk_suffix:
         raise ValueError("APK version does not match the source")
@@ -86,10 +86,10 @@ def main():
         if Path(name).suffix.lower() in {".jks", ".keystore", ".p12", ".pfx", ".pem", ".key", ".apk"}:
             raise ValueError(f"Signing material or a binary build is tracked: {name}")
 
-    apk = output / f"HyperPods-X-{args.tag}{apk_suffix}.apk"
+    apk = output / f"HyperPods-XL-{args.tag}{apk_suffix}.apk"
     shutil.copyfile(root / "app/build/outputs/apk/deviceTest/app-deviceTest.apk", apk)
-    source = output / f"HyperPods-X-{args.tag}-source.zip"
-    subprocess.run(["git", "archive", "--format=zip", "--prefix=HyperPods-X/", f"--output={source}", commit], cwd=root, check=True)
+    source = output / f"HyperPods-XL-{args.tag}-source.zip"
+    subprocess.run(["git", "archive", "--format=zip", "--prefix=HyperPods-XL/", f"--output={source}", commit], cwd=root, check=True)
     with zipfile.ZipFile(source) as archive:
         if archive.testzip() is not None:
             raise ValueError("Source archive failed integrity verification")

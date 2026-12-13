@@ -68,18 +68,18 @@ androidComponents.onVariants { variant ->
 }
 
 android {
-    namespace = "com.hyper.podsrx"
+    namespace = "io.github.leset0ng.hyperpodsxl"
     compileSdk {
         version = release(37) { minorApiLevel = 2 }
     }
     buildToolsVersion = "37.0.0"
     ndkVersion = "27.1.12297006"
     defaultConfig {
-        applicationId = "com.hyper.podsrx"
+        applicationId = "io.github.leset0ng.hyperpodsxl"
         minSdk = 36
         targetSdk = 37
-        versionCode = 62
-        versionName = "1.0.0"
+        versionCode = 100
+        versionName = "1.1.0"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21

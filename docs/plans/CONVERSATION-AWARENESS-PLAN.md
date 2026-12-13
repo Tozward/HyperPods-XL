@@ -4,7 +4,7 @@
 
 实施更新：已移除精确 ROM 指纹门禁，4.0.5 桥接检查通过，并取得真实对话通知。`MAY_DUCK` 两次申请、释放均成功，但系统因“允许多个应用同时播放音频”而跳过降音，用户确认音量无变化。用户明确要求保留此系统设置，因此改为通过已有小米蓝牙宿主，对目标耳机的媒体音轨附加独立 VolumeShaper。用户确认“音量变化正常，没有跳变”，进一步反馈为说话音量足够大时响应及时。计时版测得开始事件到提交 5～24 ms、结束事件到提交 3～6 ms；尚未找到可验证的检测灵敏度参数，轻声识别、后台及中断恢复仍待验收。
 
-目标设备：Xiaomi 17 Pro Max / HyperOS 4 / AirPods 5，沿用包名 `com.hyper.podsrx`、libxposed API 102 与 Miuix 界面。
+目标设备：Xiaomi 17 Pro Max / HyperOS 4 / AirPods 5，沿用包名 `io.github.leset0ng.hyperpodsxl`、libxposed API 102 与 Miuix 界面。
 
 ## 1. 建议方案与交付目标
 

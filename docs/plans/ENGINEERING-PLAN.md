@@ -53,7 +53,7 @@ HyperPods-X 特有的难点：Glasmio 用源码 composite build，需要 NDK 27.
 
 - **A1**：`ci.yml` 已加，按计划执行。
 - **A3**：`:core:wire` 的测试已由上游 0.5.0 补上。R8 存活检查写成 `.github/scripts/check_module_entry.py`：APK 里 `META-INF/xposed/` 下的文件要和 hook 源码逐字一致，`java_init.list` 中的每个类都要以原名出现在 dex 里。已用本地已有的 deviceTest APK 验证通过；把入口类改名后的 APK 会被拒绝。
-- **A5**：发布 job 限定在 `YeFeng233/HyperPods-X`（第 3 节第 1 项）。
+- **A5**：发布 job 限定在 `leset0ng/HyperPods-XL`（独立维护后由 `YeFeng233/HyperPods-X` 改来）（第 3 节第 1 项）。
 - **A8**：先只覆盖 github-actions，每周一个合并的 PR；Gradle 部分等 C1 完成。
 - **B1**：`.editorconfig` 已加，没有重排现有文件。
 - **D4**：已写进 [文档索引](../README.md) 的代码约定一节。
@@ -64,7 +64,7 @@ HyperPods-X 特有的难点：Glasmio 用源码 composite build，需要 NDK 27.
 | --- | --- | --- | --- | --- | --- |
 | A1 | 新增 `ci.yml` | 触发条件：push 到 main、PR、手动；忽略 `**.md`、`docs/**`、LICENSE。`concurrency` 设为取消旧运行，`permissions: contents: read`。步骤：checkout → setup-java 21 → setup-gradle → sdkmanager 装 platform 37 / build-tools 37 → `prepare-ui.py`（不带字体）→ 运行 `:core:protocol:test :core:wire:testDebugUnitTest :app:testDebugUnitTest :app:lintDebug :app:assembleDebug`。上传 lint 报告和测试报告（`if: always()`）。**不上传 APK**：CI 的 debug 签名和已安装的测试包不同，装不上 | — | 否 | 开一个只改文档以外内容的 PR，CI 绿；改出一个失败的测试，CI 红 |
 | A2 | CI 缓存 Glasmio | 缓存 `.reference/Glasmio` 的固定提交（以 `prepare-ui.py` 里固定的提交号作为缓存键）和 NDK/CMake 目录 | A1 | 否 | 第二次运行的耗时明显短于第一次，记录两次耗时 |
-| A3 | 发布工作流补漏 | `build-release.yml` 加上 `:core:wire:testDebugUnitTest`；新增"R8 存活检查"：解压 deviceTest APK，确认 `META-INF/xposed/java_init.list` 包含 `com.hyper.podsrx.hook.HyperPodsModule`，`scope.list` 包含五个作用域（settings、systemui、xiaomi.bluetooth、milink.service、securitycenter） | — | 否 | 手动运行一次发布工作流（`publish_release=false`），检查通过 |
+| A3 | 发布工作流补漏 | `build-release.yml` 加上 `:core:wire:testDebugUnitTest`；新增"R8 存活检查"：解压 deviceTest APK，确认 `META-INF/xposed/java_init.list` 包含 `io.github.leset0ng.hyperpodsxl.hook.HyperPodsModule`，`scope.list` 包含五个作用域（settings、systemui、xiaomi.bluetooth、milink.service、securitycenter） | — | 否 | 手动运行一次发布工作流（`publish_release=false`），检查通过 |
 | A4 | 版本号由 tag 推导 | 照搬 MusicCover 的公式：`versionCode = (主*10000 + 次*100 + 修订) * 1000`。0.4.10 → 410000，大于现在的 20，可以直接覆盖安装。`app/build.gradle.kts` 改为读 `-PhpxVersionName` / `-PhpxVersionCode`，本地默认值仍是 `x.y.z-dev`。`package_release.py` 改为检查 APK 里的版本和 tag 一致。`-rN` 修订版怎么办见第 3 节 | A3 | 否 | 打一个测试 tag 跑发布工作流（不发布），APK 的 versionCode 符合公式 |
 | A5 | fork 保护 | 发布 job 加 `if: github.repository == '<发布仓库>'`，仓库名见第 3 节 | — | 否 | 在 fork 里手动运行发布工作流，job 被跳过 |
 | A6 | nightly（可选） | 照搬 `nightly.yml`：main 没变就跳过；版本号 = 上一个正式版的 code + 距离它的提交数 + 1；versionName 带 `-nightly.日期.短提交号`；用同一套测试签名；只保留最近 7 个 | A4 | 否 | 手动触发两次：第一次发布，第二次因为没有变化而跳过 |
@@ -126,7 +126,7 @@ B3、B4 也可以提到 M3 之前做，代价是 M1 之后先停下来做一次�
 
 ## 3. 待用户决定
 
-1. ~~**发布仓库。**~~ 已定为 `YeFeng233/HyperPods-X`（upstream，README 的 Releases 链接指向这里）。A5 已按此设置，A6 的 nightly 也绑定它。
+1. ~~**发布仓库。**~~ 已改为 `leset0ng/HyperPods-XL`（独立维护分支；原为 upstream `YeFeng233/HyperPods-X`）。A5 已按此设置，A6 的 nightly 也绑定它。
 2. **`-rN` 修订版。** 已经发过 `v0.4.10-r1`。MusicCover 的公式只认 `vX.Y.Z`。建议以后不再用 `-rN`，有修订就升修订号（0.4.11）。如果要保留，可以规定 `-rN` 的 versionCode 为 `基数 + 900 + N`，nightly 限制在 `基数 + 1` 到 `基数 + 899` 之间。
 3. **nightly 和 Telegram 要不要做**（A6、A7）。
 4. **全量格式化的时机**（第 2 节末尾）。

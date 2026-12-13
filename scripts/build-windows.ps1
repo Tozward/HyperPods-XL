@@ -24,7 +24,7 @@ try {
 
 $used = (Get-PSDrive -PSProvider FileSystem).Name
 $drives = @([char[]]'PQRSTUVWXYZ' | Where-Object { $used -notcontains "$_" } | Select-Object -First 2)
-if ($drives.Count -lt 2) { throw 'Two free drive letters are required for HyperPods-X and Glasmio' }
+if ($drives.Count -lt 2) { throw 'Two free drive letters are required for HyperPods-XL and Glasmio' }
 $drive, $libraryDrive = $drives
 subst "${drive}:" $root
 if ($LASTEXITCODE) { exit $LASTEXITCODE }

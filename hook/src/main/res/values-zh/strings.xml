@@ -33,7 +33,7 @@
     <string name="hook_media_bridge_response_timeout">"媒体桥接响应超时"</string>
     <string name="hook_system_channel">"系统通道"</string>
     <string name="hook_approximately">"约"</string>
-    <string name="hook_advanced_settings">"HyperPods-X 高级设置"</string>
+    <string name="hook_advanced_settings">"HyperPods-XL 高级设置"</string>
     <string name="hook_settings_summary">"查看耳机电量与高级设置"</string>
     <string name="hook_previous_reading">"（上次）"</string>
     <string name="hook_popup_preview">"弹窗预览"</string>
