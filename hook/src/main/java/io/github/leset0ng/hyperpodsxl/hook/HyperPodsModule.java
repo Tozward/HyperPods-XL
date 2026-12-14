@@ -9,6 +9,8 @@ import android.app.Application;
 import android.app.Activity;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
+import android.media.AudioAttributes;
+import android.media.AudioManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -373,9 +375,36 @@ public final class HyperPodsModule extends XposedModule {
                 });
                 return result;
             });
+            installSilentAdaptiveVolumeHooks();
         } catch (Throwable error) {
             moduleLog(Log.WARN, "HyperPods-Audio", "Some AVRCP volume hooks unavailable", error);
         }
+    }
+
+    private void installSilentAdaptiveVolumeHooks() {
+        try {
+            Method setStream = AudioManager.class.getDeclaredMethod("setStreamVolume", int.class, int.class, int.class);
+            hook(setStream).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                if (SpatialHost.isSuppressingVolumeUi() && chain.getArg(2) instanceof Integer flags
+                        && (flags & AudioManager.FLAG_SHOW_UI) != 0) {
+                    return chain.proceed(new Object[]{ chain.getArg(0), chain.getArg(1), flags & ~AudioManager.FLAG_SHOW_UI });
+                }
+                return chain.proceed();
+            });
+        } catch (Throwable error) {
+            moduleLog(Log.WARN, "HyperPods-Audio", "Silent setStreamVolume hook unavailable", error);
+        }
+        try {
+            Method setForAttr = AudioManager.class.getDeclaredMethod(
+                "setVolumeIndexForAttributes", AudioAttributes.class, int.class, int.class);
+            hook(setForAttr).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                if (SpatialHost.isSuppressingVolumeUi() && chain.getArg(2) instanceof Integer flags
+                        && (flags & AudioManager.FLAG_SHOW_UI) != 0) {
+                    return chain.proceed(new Object[]{ chain.getArg(0), chain.getArg(1), flags & ~AudioManager.FLAG_SHOW_UI });
+                }
+                return chain.proceed();
+            });
+        } catch (Throwable ignored) {}
     }
 
     private void installYieldIncomingGuard(ClassLoader loader) {

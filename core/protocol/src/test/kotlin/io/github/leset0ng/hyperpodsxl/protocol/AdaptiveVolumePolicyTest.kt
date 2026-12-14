@@ -114,4 +114,23 @@ class AdaptiveVolumePolicyTest {
         assertNull(policy.localChange(1, 3, 5, 0, 550))
         assertNull(policy.localChange(1, -1, 5, 150, 560))
     }
+
+    @Test fun rampEndUsesExactAppliedScalarAndSupportsVoiceCategoryAndDrcState() {
+        policy.setEnabled(true)
+        policy.receiveDrc(Event.VolumeDrc(1, 0))
+        policy.receiveDrc(Event.VolumeDrc(55, 1))
+        assertEquals(true, policy.drcEnabled)
+        assertEquals(55, policy.drcCoef)
+
+        policy.receive(report.copy(media = 56), 100)
+        policy.applied(AdaptiveVolumePolicy.MEDIA, 75, 84, 110)
+        assertContentEquals(
+            Aacp.rampEnd(AdaptiveVolumePolicy.MEDIA, 56, AdaptiveVolumePolicy.RAMP_END_ACHIEVED),
+            policy.rampEnd(AdaptiveVolumePolicy.MEDIA, 84, 150),
+        )
+        assertContentEquals(
+            Aacp.manualVolume(AdaptiveVolumePolicy.VOICE, 40, 60, false),
+            policy.localChange(AdaptiveVolumePolicy.VOICE, 2, 3, 5, 200),
+        )
+    }
 }

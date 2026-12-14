@@ -64,6 +64,16 @@ class AdaptiveVolumeProtocolTest {
         assertEquals(Event.Unknown(0x4c, manualGolden.size), Aacp.decode(manualGolden))
     }
 
+    @Test fun rampEndMatchesGoldenWireLayoutAndValidatesInput() {
+        assertContentEquals(
+            byteArrayOf(4, 0, 4, 0, 0x4c, 0, 4, 0, 2, 56, 1, 4),
+            Aacp.rampEnd(category = 1, current = 56, reason = 4),
+        )
+        assertFailsWith<IllegalArgumentException> { Aacp.rampEnd(0, 50, 4) }
+        assertFailsWith<IllegalArgumentException> { Aacp.rampEnd(1, 101, 4) }
+        assertFailsWith<IllegalArgumentException> { Aacp.rampEnd(1, 50, 256) }
+    }
+
     @Test fun invalidPercentagesAndVersionsAreRejected() {
         for (slot in 9..11) {
             for (level in listOf(101, 200, 255)) {

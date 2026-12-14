@@ -1054,7 +1054,9 @@ final class HostControlSession {
             return false;
         }
         if (event instanceof Event.VolumeDrc drc) {
-            DiagnosticLog.i("HyperPods-Audio", "Volume DRC version=" + drc.getVersion() + " mode=" + drc.getMode());
+            HostAdaptiveVolume current = volume;
+            if (current != null) current.event(drc);
+            else DiagnosticLog.i("HyperPods-Audio", "Volume DRC version=" + drc.getVersion() + " mode=" + drc.getMode());
             return false;
         }
 

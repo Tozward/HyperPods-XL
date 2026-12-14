@@ -14,6 +14,7 @@ import io.github.leset0ng.hyperpodsxl.protocol.SmartRoutingCodec;
 final class HostAdaptiveVolume {
     static final String CHANGED = "android.media.VOLUME_CHANGED_ACTION";
     static final int PERSONALIZED = 0x26;
+    private static final int STREAM_ASSISTANT = 11;
     private static final String TAG = "HyperPods-Audio";
     private final HostControlSession session;
     private final String address;
@@ -58,6 +59,10 @@ final class HostAdaptiveVolume {
             if (event instanceof Event.AdaptiveVolume targets) {
                 received = now;
                 policy.receive(targets, now);
+            } else if (event instanceof Event.VolumeDrc drc) {
+                policy.receiveDrc(drc);
+                DiagnosticLog.i(TAG, "Volume DRC version=" + drc.getVersion() + " mode=" + drc.getMode());
+                return;
             } else if (event instanceof Event.Control control && !control.getValue().isEmpty()) {
                 int value = control.getValue().get(0);
                 if (control.getId() == PERSONALIZED) {
@@ -75,12 +80,22 @@ final class HostAdaptiveVolume {
         if (!session.isVolumeSession(this, address) || session.volumeSettingPending()) return;
         Event.AdaptiveVolume target = policy.pending(SystemClock.elapsedRealtime());
         if (target == null) return;
-        Bundle result = bridge.applyVolume(address, target.getMedia(), target.getTelephony(), received);
+        Bundle result = bridge.applyVolume(address, target.getMedia(), target.getTelephony(), target.getVoice(), received);
         if (result.getBoolean("retry")) {
             io.postDelayed(retry, 100);
         } else if (result.getBoolean("ok")) {
-            policy.applied(result.getInt("category"), result.getInt("before"), result.getInt("after"),
-                SystemClock.elapsedRealtime(), result.getBoolean("accepted"));
+            int category = result.getInt("category");
+            int before = result.getInt("before");
+            int after = result.getInt("after");
+            int max = result.getInt("max");
+            boolean accepted = result.getBoolean("accepted");
+            policy.applied(category, before, after, SystemClock.elapsedRealtime(), accepted);
+            if (accepted && before != after && max > 0) {
+                byte[] rampEnd = policy.rampEnd(category, after, max, AdaptiveVolumePolicy.RAMP_END_ACHIEVED);
+                if (rampEnd != null && session.isVolumeSession(this, address)) {
+                    session.writeRawPacket(rampEnd);
+                }
+            }
         } else {
             policy.discardTarget();
         }
@@ -104,6 +119,9 @@ final class HostAdaptiveVolume {
             if (stream == AudioManager.STREAM_MUSIC && audio.getMode() == AudioManager.MODE_NORMAL
                     && SpatialOutputPreference.isBoundMediaOutput(audio, address)) {
                 category = AdaptiveVolumePolicy.MEDIA;
+            } else if (stream == STREAM_ASSISTANT && audio.getMode() == AudioManager.MODE_NORMAL
+                    && SpatialOutputPreference.isBoundMediaOutput(audio, address)) {
+                category = AdaptiveVolumePolicy.VOICE;
             } else if (stream == AudioManager.STREAM_VOICE_CALL && isCallOutput(audio, address)) {
                 category = AdaptiveVolumePolicy.CALL;
             } else return;

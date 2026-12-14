@@ -194,10 +194,11 @@ final class SpatialBridgeClient {
         request(SpatialWire.VOLUME, address, extra);
     }
 
-    Bundle applyVolume(String address, int media, int call, long received) {
+    Bundle applyVolume(String address, int media, int call, int voice, long received) {
         Bundle extra = new Bundle();
         extra.putInt("media", media);
         extra.putInt("call", call);
+        extra.putInt("voice", voice);
         extra.putLong("received", received);
         return request(SpatialWire.VOLUME, address, extra);
     }

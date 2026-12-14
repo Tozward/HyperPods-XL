@@ -92,6 +92,11 @@ final class SpatialHost extends Binder {
     private int playbackScore = BluetoothAudioWire.SCORE_IDLE;
     private AudioManager.AudioPlaybackCallback playbackCallback;
     private final ThreadLocal<Boolean> internalProfileAction = ThreadLocal.withInitial(() -> Boolean.FALSE);
+    private static final ThreadLocal<Boolean> SUPPRESS_VOLUME_UI = ThreadLocal.withInitial(() -> Boolean.FALSE);
+
+    static boolean isSuppressingVolumeUi() {
+        return Boolean.TRUE.equals(SUPPRESS_VOLUME_UI.get());
+    }
     private final Runnable announceChange = this::announceChange;
 
     static SpatialHost install(Context context, SharedPreferences config)
@@ -772,6 +777,7 @@ final class SpatialHost extends Binder {
             int raw = AdaptiveVolumePolicy.absolute(media);
             index = AdaptiveVolumePolicy.mediaIndex(raw, max);
             if (before != index) {
+                SUPPRESS_VOLUME_UI.set(Boolean.TRUE);
                 try {
                     // Use the same per-device path as an accessory change. This also updates
                     // Android's per-headset cache and prevents a second outgoing AVRCP write.
@@ -781,6 +787,8 @@ final class SpatialHost extends Binder {
                 } catch (ReflectiveOperationException | RuntimeException error) {
                     DiagnosticLog.w(TAG, "Adaptive volume unavailable", error);
                     return status(false, 0);
+                } finally {
+                    SUPPRESS_VOLUME_UI.set(Boolean.FALSE);
                 }
             }
             // Only echo an accepted index. AudioService may clamp or refuse a change.
@@ -798,6 +806,7 @@ final class SpatialHost extends Binder {
         reply.putInt("category", phone ? AdaptiveVolumePolicy.CALL : AdaptiveVolumePolicy.MEDIA);
         reply.putInt("before", before);
         reply.putInt("after", after);
+        reply.putInt("max", max);
         reply.putBoolean("accepted", index == after);
         DiagnosticLog.i(TAG, "Adaptive volume stream=" + stream + " index=" + before + "->" + after + "/" + max);
         return reply;

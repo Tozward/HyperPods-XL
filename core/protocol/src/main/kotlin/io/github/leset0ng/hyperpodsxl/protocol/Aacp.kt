@@ -96,6 +96,12 @@ object Aacp {
         // AACP header, opcode, a zero byte, then the payload length as UInt16LE and the payload.
         return header + byteArrayOf(0x4c, 0, payload.size.toByte(), (payload.size ushr 8).toByte()) + payload
     }
+    /** Report adaptive volume ramp completion (0x4C subtype 2) with category and reason. */
+    fun rampEnd(category: Int, current: Int, reason: Int): ByteArray {
+        require(category in 1..3 && current in 0..100 && reason in 0..255)
+        val payload = byteArrayOf(2, current.toByte(), category.toByte(), reason.toByte())
+        return header + byteArrayOf(0x4c, 0, payload.size.toByte(), (payload.size ushr 8).toByte()) + payload
+    }
     /** Notify accessory whether conversation awareness should pause (e.g., mic in use = reason 3). */
     @JvmOverloads
     fun conversationPause(paused: Boolean, reason: Int = 3): ByteArray {

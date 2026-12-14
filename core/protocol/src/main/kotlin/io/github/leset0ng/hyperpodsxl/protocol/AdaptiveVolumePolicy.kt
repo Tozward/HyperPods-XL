@@ -10,6 +10,10 @@ class AdaptiveVolumePolicy {
     private var manualUntil = 0L
     private val echoes = ArrayDeque<Change>()
     private var lastApplied: Level? = null
+    var drcEnabled: Boolean? = null
+        private set
+    var drcCoef: Int? = null
+        private set
     private data class Level(val category: Int, val index: Int, val percent: Int)
     private data class Change(val category: Int, val before: Int, val after: Int, val until: Long)
 
@@ -40,6 +44,13 @@ class AdaptiveVolumePolicy {
         echoes.clear()
         lastApplied = null
         manualUntil = 0L
+        drcEnabled = null
+        drcCoef = null
+    }
+
+    fun receiveDrc(event: Event.VolumeDrc) {
+        if (event.version == 0) drcEnabled = event.mode == 1
+        else if (event.version == 1) drcCoef = event.mode
     }
 
     fun receive(event: Event.AdaptiveVolume, now: Long) {
@@ -58,7 +69,13 @@ class AdaptiveVolumePolicy {
     fun applied(category: Int, before: Int, after: Int, now: Long, accepted: Boolean = true) {
         // The headset's scalar is more precise than the quantized Android index.
         lastApplied = target?.takeIf { accepted }?.let {
-            Level(category, after, if (category == MEDIA) it.media else it.telephony)
+            val pct = when (category) {
+                MEDIA -> it.media
+                CALL -> it.telephony
+                VOICE -> it.voice
+                else -> return@let null
+            }
+            Level(category, after, pct)
         }
         target = null
         if (before == after) return
@@ -66,9 +83,17 @@ class AdaptiveVolumePolicy {
         echoes.addLast(Change(category, before, after, now + ECHO_TTL_MS))
     }
 
+    fun rampEnd(category: Int, currentIndex: Int, max: Int, reason: Int = RAMP_END_ACHIEVED): ByteArray? {
+        if (enabled != true || owned == false || claiming) return null
+        if (category !in MEDIA..VOICE || max <= 0 || currentIndex !in 0..max) return null
+        val pct = lastApplied?.takeIf { it.category == category && it.index == currentIndex }?.percent
+            ?: percent(currentIndex, max)
+        return Aacp.rampEnd(category, pct, reason)
+    }
+
     // The OS reports our own changes asynchronously, sometimes after the next target arrived.
     fun localChange(category: Int, before: Int, after: Int, max: Int, now: Long): ByteArray? {
-        if (category !in MEDIA..CALL || max <= 0 || before !in 0..max || after !in 0..max || before == after) return null
+        if (category !in MEDIA..VOICE || max <= 0 || before !in 0..max || after !in 0..max || before == after) return null
         while (echoes.isNotEmpty() && echoes.first().until <= now) echoes.removeFirst()
         val echo = echoes.indexOfFirst { it.category == category && it.before == before && it.after == after }
         if (echo >= 0) {
@@ -87,6 +112,10 @@ class AdaptiveVolumePolicy {
     companion object {
         const val MEDIA = 1
         const val CALL = 2
+        const val VOICE = 3
+        const val RAMP_END_IN_EAR_CHANGED = 3
+        const val RAMP_END_ACHIEVED = 4
+        const val RAMP_END_CATEGORY_CHANGED = 5
         const val TARGET_TTL_MS = 1500L
         private const val ECHO_TTL_MS = 1000L
         private const val MANUAL_SETTLE_MS = 250L
