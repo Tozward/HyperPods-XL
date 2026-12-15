@@ -125,6 +125,12 @@ void free_object(void* object, size_t size) { sized_delete(object, size); }
 // non-a2dpConfig type"), so the reopened output keeps the old rate (96 kHz PCM into a 48 kHz encoder
 // sounds an octave low, the reverse plays fast). A session started afresh carries the right config,
 // so after setup_codec the session is ended and started again when the rate changed.
+//
+// The same restart covers a codec switch between a registered (software encoded) codec and a
+// built-in (offloaded) one during a connection. The AIDL layer's setup_codec then ends the old
+// session itself, moving to the other HAL interface, but this stack skips start_session on a
+// reconfiguration ("Ignore calling startSession()"): no session runs, the switch to AAC is silent
+// and the A2DP device fails to connect again on the way back, so audio falls back to the speaker.
 using SessionCall = void (*)();
 using SetupCodec = bool (*)(const void*);
 void* setup_codec_backup;
@@ -135,11 +141,13 @@ bool encoder_rate_pending;   // that init precedes the next setup_codec
 uint32_t configured_rate;    // rate of the last setup_codec, 0 when not a registered codec
 uint32_t session_rate;       // rate the running HAL session was started with, 0 when unknown
 bool session_started;
+bool session_registered;     // the running session was started for a registered codec
 
 void observe_start_session() {
     reinterpret_cast<SessionCall>(start_session_backup)();
     session_started = true;
     session_rate = configured_rate;
+    session_registered = configured_rate != 0;
 }
 void observe_end_session() {
     reinterpret_cast<SessionCall>(end_session_backup)();
@@ -150,7 +158,13 @@ bool observe_setup_codec(const void* config) {
     bool result = reinterpret_cast<SetupCodec>(setup_codec_backup)(config);
     configured_rate = encoder_rate_pending ? encoder_rate : 0;
     encoder_rate_pending = false;
-    if (session_started && session_rate && configured_rate && session_rate != configured_rate) {
+    const bool registered = configured_rate != 0;
+    if (session_started && registered != session_registered) {
+        // Software <-> offload: start the session the new codec needs.
+        info("session_switch", session_registered, registered);
+        observe_end_session();
+        observe_start_session();
+    } else if (session_started && session_rate && configured_rate && session_rate != configured_rate) {
         info("session_restart", static_cast<int>(session_rate), static_cast<int>(configured_rate));
         observe_end_session();
         observe_start_session();
