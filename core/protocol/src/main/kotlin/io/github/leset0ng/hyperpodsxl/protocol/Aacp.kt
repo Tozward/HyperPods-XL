@@ -49,7 +49,7 @@ sealed interface Event {
                 "nearbyUi=$showNearbyUi, category=$otherDeviceAudioCategory, " +
                 "hijackRequest=$hijackRequest, score=$audioRoutingScore)"
     }
-    data class Motion(val orientation:Quaternion,val service:Int):Event
+    data class Motion(val orientation:Quaternion,val service:Int,val side:Int=0):Event
     data class MotionAcknowledgement(val service:Int,val error:Long=0):Event
     // Per-category adaptive volume targets in percent plus the firmware's ramp times.
     data class AdaptiveVolume(

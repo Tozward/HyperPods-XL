@@ -91,7 +91,9 @@ final class HostSpatialTracker {
     private volatile int statusCode = STATUS_IDLE;
 
     private MotionCalibration calibration = new MotionCalibration();
-    private volatile List<Double> matrix;
+    private volatile List<Double> matrix = MotionCalibration.Companion.defaultMatrix("");
+    private volatile boolean customCalibrated;
+    private volatile int activeSide;
     private final AdaptiveHeadTracker headTracker = new AdaptiveHeadTracker();
     private volatile Quaternion latest;
     private volatile long latestAt;
@@ -167,7 +169,7 @@ final class HostSpatialTracker {
     int spatialMode() { return spatialMode; }
     boolean spatialAvailable() { return spatialAvailable; }
     boolean spatialPending() { return modeChanging || trackingRequested || stopping || calibrationMode; }
-    boolean spatialCalibrated() { return matrix != null; }
+    boolean spatialCalibrated() { return customCalibrated; }
     boolean vendorSpoofInstalled() { return vendorSpoofInstalled; }
     String localBluetoothMac() { return spatialLocalMac; }
     int statusCode() { return statusCode; }
@@ -176,7 +178,7 @@ final class HostSpatialTracker {
     boolean isCalibrationPreparing() { return calibrationPreparing; }
     int calibrationProgress() {
         synchronized (motionLock) {
-            return matrix != null && !calibrationMode ? 3 : calibration.getProgress();
+            return customCalibrated && !calibrationMode ? 3 : calibration.getProgress();
         }
     }
 
@@ -265,6 +267,7 @@ final class HostSpatialTracker {
                         }
                         if (valid) {
                             matrix = list;
+                            customCalibrated = true;
                             persistCalibration(list);
                             notifyChanged();
                         }
@@ -304,6 +307,12 @@ final class HostSpatialTracker {
             latest = motion.getOrientation();
             latestAt = now;
             if (collecting) calibration.sample(motion.getOrientation());
+
+            int side = motion.getSide();
+            if (!customCalibrated && side != 0 && side != activeSide) {
+                activeSide = side;
+                matrix = MotionCalibration.Companion.defaultMatrix(bridge.currentModel(), side);
+            }
 
             List<Double> calMatrix = matrix;
             if (forwarding && calMatrix != null) {
@@ -500,6 +509,7 @@ final class HostSpatialTracker {
             List<Double> replacement = calibration.matrix();
             if (replacement != null) {
                 matrix = replacement;
+                customCalibrated = true;
                 persistCalibration(replacement);
             } else if (calibration.getProgress() >= 3) {
                 calibration = new MotionCalibration();
@@ -662,34 +672,43 @@ final class HostSpatialTracker {
         String addr = bridge.boundAddress();
         String model = bridge.currentModel();
         String fw = bridge.currentFirmware();
-        if (addr.isEmpty() || model.isEmpty() || fw.isEmpty()) return;
+        List<Double> fallback = MotionCalibration.Companion.defaultMatrix(model, activeSide);
+        if (addr.isEmpty() || model.isEmpty() || fw.isEmpty()) {
+            if (!customCalibrated) matrix = fallback;
+            return;
+        }
         if (!addr.equalsIgnoreCase(hostStorage.getString("spatial_cal_addr", ""))
             || !model.equals(hostStorage.getString("spatial_cal_model", ""))
             || !fw.equals(hostStorage.getString("spatial_cal_firmware", ""))) {
-            matrix = null;
+            customCalibrated = false;
+            matrix = fallback;
             return;
         }
         String raw = hostStorage.getString("spatial_cal_matrix", null);
         if (raw == null || raw.isEmpty()) {
-            matrix = null;
+            customCalibrated = false;
+            matrix = fallback;
             return;
         }
         String[] parts = raw.split(",");
         if (parts.length != 9) {
-            matrix = null;
+            customCalibrated = false;
+            matrix = fallback;
             return;
         }
         List<Double> parsed = new ArrayList<>(9);
         for (String part : parts) {
             try {
                 double val = Double.parseDouble(part.trim());
-                if (!Double.isFinite(val)) { matrix = null; return; }
+                if (!Double.isFinite(val)) { customCalibrated = false; matrix = fallback; return; }
                 parsed.add(val);
             } catch (NumberFormatException ignored) {
-                matrix = null;
+                customCalibrated = false;
+                matrix = fallback;
                 return;
             }
         }
+        customCalibrated = true;
         matrix = parsed;
     }
 

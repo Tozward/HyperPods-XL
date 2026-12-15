@@ -149,14 +149,14 @@ class DeviceUiStateTest {
         assertEquals("", value.note)
     }
 
-    @Test fun trackingRequiresConnectionRouteBridgeAndCalibration() {
-        val ready = SpatialState(route = true, bridge = true, available = true, calibrated = true)
+    @Test fun trackingRequiresConnectionRouteAndBridgeWithoutCalibration() {
+        val ready = SpatialState(route = true, bridge = true, available = true, calibrated = false)
         assertTrue(ready.spatialPresentation(true, strings = strings).trackingEnabled)
         assertFalse(ready.spatialPresentation(false, strings = strings).trackingEnabled)
         assertFalse(ready.copy(route = false).spatialPresentation(true, strings = strings).trackingEnabled)
         assertFalse(ready.copy(bridge = false).spatialPresentation(true, strings = strings).trackingEnabled)
         assertFalse(ready.copy(available = false).spatialPresentation(true, strings = strings).trackingEnabled)
-        assertFalse(ready.copy(calibrated = false).spatialPresentation(true, strings = strings).trackingEnabled)
+        assertTrue(ready.copy(calibrated = true).spatialPresentation(true, strings = strings).trackingEnabled)
         assertFalse(ready.copy(calibrationMode = true).spatialPresentation(true, strings = strings).trackingEnabled)
         assertFalse(ready.copy(stopping = true).spatialPresentation(true, strings = strings).trackingEnabled)
         assertEquals(SpatialMode.OFF, ready.spatialPresentation(true, strings = strings).selected)
@@ -168,11 +168,11 @@ class DeviceUiStateTest {
         }
     }
 
-    @Test fun fixedAndOffDoNotRequireHeadTrackingCalibration() {
+    @Test fun fixedOffAndTrackingWorkWithoutManualCalibration() {
         val value = SpatialState(route = true, bridge = true, available = true).spatialPresentation(true, strings = strings)
         assertTrue(value.fixedEnabled)
         assertTrue(value.offEnabled)
-        assertFalse(value.trackingEnabled)
+        assertTrue(value.trackingEnabled)
     }
 
     @Test fun selectionReflectsConfirmedDevicePreferenceAndTracker() {

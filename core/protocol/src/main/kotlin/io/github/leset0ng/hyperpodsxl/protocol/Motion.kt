@@ -118,11 +118,17 @@ object MotionCodec {
             if(service!=-1 && if(expectedService!=null)service!=expectedService else service !in listOf(6,14,16))continue
             for(blob in nested.filter{it.id==3}.mapNotNull{it.bytes}){
                 if(blob.size<58||blob.u(0)!=1||blob.u(9)!=3)continue
+                val flags=blob.u(10) or (blob.u(11) shl 8)
+                val side=when{
+                    (flags and 0x4000)!=0->1 // Left
+                    (flags and 0x8000)!=0->2 // Right
+                    else->0
+                }
                 fun signed(i:Int)=((blob.u(i) or (blob.u(i+1) shl 8)).toShort().toInt())/32768.0
                 val x=signed(20);val y=signed(22);val z=signed(24)
                 val n=x*x+y*y+z*z
                 if(n !in 0.01..1.01)continue
-                return Event.Motion(Quaternion(x,y,z,sqrt(max(0.0,1-n))).normalized(),service)
+                return Event.Motion(Quaternion(x,y,z,sqrt(max(0.0,1-n))).normalized(),service,side)
             }
         }
         return null
@@ -173,6 +179,49 @@ class MotionCalibration {
         return bp.map{-it}+cp.map{-it}+a
     }
     companion object {
+        // Factory q_bf head-to-headset quaternions extracted from macOS CoreMotion
+        // (CMMediaSession::_feedAccessoryConfig:): side 1 = Left, side 2 = Right.
+        private val Q_BF_PRO_LEFT = Quaternion(0.563023, -0.163421, -0.729097, 0.353152).normalized()
+        private val Q_BF_PRO_RIGHT = Quaternion(0.563023, 0.163421, 0.729097, 0.353152).normalized()
+        private val Q_BF_AIRPODS_3_LEFT = Quaternion(-0.350894, 0.190958, 0.082299, 0.913036).normalized()
+        private val Q_BF_AIRPODS_3_RIGHT = Quaternion(-0.350894, -0.190958, -0.082299, 0.913036).normalized()
+        private val Q_BF_BEATS_FIT_LEFT = Quaternion(0.528025, -0.120611, -0.825862, 0.156826).normalized()
+        private val Q_BF_BEATS_FIT_RIGHT = Quaternion(0.528025, 0.120611, 0.825862, 0.156826).normalized()
+        private val Q_BF_OVER_EAR = Quaternion(0.014963, 0.704552, -0.059505, 0.706995).normalized()
+
+        /**
+         * Returns a fallback 3x3 calibration matrix derived from CoreMotion's factory q_bf
+         * head-to-headset transform for [model] and [side] (1=Left, 2=Right, 0=Unknown->Right).
+         */
+        @JvmOverloads
+        fun defaultMatrix(model: String = "", side: Int = 2): List<Double> {
+            val left = side == 1
+            val q = when (model.trim().uppercase()) {
+                "A2096", "A3184", "A2924" -> Q_BF_OVER_EAR
+                "A2564", "A2565", "A2566" -> if (left) Q_BF_AIRPODS_3_LEFT else Q_BF_AIRPODS_3_RIGHT
+                "A2576", "A2577" -> if (left) Q_BF_BEATS_FIT_LEFT else Q_BF_BEATS_FIT_RIGHT
+                else -> if (left) Q_BF_PRO_LEFT else Q_BF_PRO_RIGHT
+            }
+            return fromHeadToHeadsetQuaternion(q)
+        }
+
+        /** Converts a unit q_bf quaternion (accessory -> Apple head frame) into the HID calibration matrix. */
+        fun fromHeadToHeadsetQuaternion(q: Quaternion): List<Double> {
+            val n = q.normalized()
+            val x = n.x; val y = n.y; val z = n.z; val w = n.w
+            // Apple head frame (+X=pitchUp, +Y=rollRight, +Z=yawLeft) -> HID (-X, -Y, -Z).
+            val r00 = 1.0 - 2.0 * (y * y + z * z)
+            val r01 = 2.0 * (x * y - z * w)
+            val r02 = 2.0 * (x * z + y * w)
+            val r10 = 2.0 * (x * y + z * w)
+            val r11 = 1.0 - 2.0 * (x * x + z * z)
+            val r12 = 2.0 * (y * z - x * w)
+            val r20 = 2.0 * (x * z - y * w)
+            val r21 = 2.0 * (y * z + x * w)
+            val r22 = 1.0 - 2.0 * (x * x + y * y)
+            return listOf(-r00, -r01, -r02, -r10, -r11, -r12, -r20, -r21, -r22)
+        }
+
         fun apply(matrix:List<Double>,vector:List<Double>):List<Double> {
             require(matrix.size==9&&matrix.all{it.isFinite()}&&vector.size==3&&vector.all{it.isFinite()})
             return (0..2).map{r->(0..2).sumOf{c->matrix[r*3+c]*vector[c]}}

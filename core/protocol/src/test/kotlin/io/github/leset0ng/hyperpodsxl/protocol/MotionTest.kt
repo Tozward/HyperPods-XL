@@ -62,6 +62,23 @@ class MotionTest {
         val v=listOf(0.2,-0.4,0.7)
         assertEquals(MotionCalibration.norm(v),MotionCalibration.norm(MotionCalibration.apply(matrix,v)),1e-8)
     }
+    @Test fun defaultMatrixIsOrthonormalAndPreservesVectorNorm(){
+        val v=listOf(0.3,-0.5,0.2)
+        for(model in listOf("","A2698","A2564","A2576","A2096","A3441")){
+            for(side in listOf(0,1,2)){
+                val matrix=MotionCalibration.defaultMatrix(model,side)
+                assertEquals(9,matrix.size)
+                assertEquals(MotionCalibration.norm(v),MotionCalibration.norm(MotionCalibration.apply(matrix,v)),1e-6)
+            }
+        }
+    }
+    @Test fun motionDecodeExtractsSideFlagsFromRtBuddyPayload(){
+        val leftBlob=blob().also{it[10]=0x00;it[11]=0x40}
+        val rightBlob=blob().also{it[10]=0x00;it[11]=0x80.toByte()}
+        assertEquals(0,MotionCodec.decode(frame())!!.side)
+        assertEquals(1,MotionCodec.decode(frame(blob=leftBlob))!!.side)
+        assertEquals(2,MotionCodec.decode(frame(blob=rightBlob))!!.side)
+    }
     @Test fun quaternionSignAndInverseDoNotCreateFalseHeadMovement(){
         val q=Quaternion(0.2,-0.1,0.3,sqrt(0.86)).normalized()
         assertTrue((q.inverse()*q).rotationVector().all{abs(it)<1e-8})
