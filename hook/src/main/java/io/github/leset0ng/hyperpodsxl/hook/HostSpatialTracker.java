@@ -8,6 +8,7 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.SystemClock;
 import io.github.leset0ng.hyperpodsxl.protocol.Aacp;
+import io.github.leset0ng.hyperpodsxl.protocol.AdaptiveHeadTracker;
 import io.github.leset0ng.hyperpodsxl.protocol.Event;
 import io.github.leset0ng.hyperpodsxl.protocol.MotionCalibration;
 import io.github.leset0ng.hyperpodsxl.protocol.MotionCodec;
@@ -91,7 +92,7 @@ final class HostSpatialTracker {
 
     private MotionCalibration calibration = new MotionCalibration();
     private volatile List<Double> matrix;
-    private Quaternion neutral;
+    private final AdaptiveHeadTracker headTracker = new AdaptiveHeadTracker();
     private volatile Quaternion latest;
     private volatile long latestAt;
     private volatile long motionStartedAt;
@@ -302,14 +303,11 @@ final class HostSpatialTracker {
             poses++;
             latest = motion.getOrientation();
             latestAt = now;
-            if (neutral == null) neutral = motion.getOrientation();
             if (collecting) calibration.sample(motion.getOrientation());
 
             List<Double> calMatrix = matrix;
-            if (forwarding && calMatrix != null && neutral != null) {
-                List<Double> raw = neutral.inverse().times(motion.getOrientation()).rotationVector();
-                List<Double> calibrated = MotionCalibration.Companion.apply(calMatrix, raw);
-                List<Double> headToStage = MotionCalibration.Companion.toHeadToStage(calibrated);
+            if (forwarding && calMatrix != null) {
+                List<Double> headToStage = headTracker.update(motion.getOrientation(), calMatrix, now);
                 nextPose = new PoseSample(
                     now,
                     session,
@@ -461,7 +459,7 @@ final class HostSpatialTracker {
         }
 
         synchronized (motionLock) {
-            neutral = latest;
+            headTracker.reset(latest);
         }
         Bundle start = spatialClient != null ? spatialClient.startTracking(addr) : new Bundle();
         if (closed || operation != opGen || !active || !trackingRequested || !start.getBoolean("ok", false)) {
@@ -529,7 +527,7 @@ final class HostSpatialTracker {
     private void recenter() {
         synchronized (motionLock) {
             if (!forwarding || latest == null || SystemClock.elapsedRealtime() - latestAt > 250L) return;
-            neutral = latest;
+            headTracker.recenter(latest);
         }
         bridge.onHostMessage(HubWire.MSG_SPATIAL_RECENTERED, "");
     }
@@ -542,7 +540,7 @@ final class HostSpatialTracker {
         synchronized (motionLock) {
             active = true;
             gen = ++session;
-            neutral = null;
+            headTracker.reset(null);
             latest = null;
             latestAt = 0L;
             motionStartedAt = SystemClock.elapsedRealtime();
