@@ -7,6 +7,38 @@ package io.github.leset0ng.hyperpodsxl.protocol
 import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
 
+/**
+ * Cached AES-ECB primitives. `Cipher.getInstance` + `init` dominated every advertisement
+ * decode; one initialized cipher per key and thread removes that cost. Ciphers are not
+ * thread-safe, hence the ThreadLocal. Keys are copied so a caller mutating its array cannot
+ * alias another entry.
+ */
+internal object AesEcb {
+    private class Key(val bytes: ByteArray) {
+        override fun equals(other: Any?) = other is Key && bytes.contentEquals(other.bytes)
+        override fun hashCode() = bytes.contentHashCode()
+    }
+
+    private val encryptors = ThreadLocal.withInitial { HashMap<Key, Cipher>(4) }
+    private val decryptors = ThreadLocal.withInitial { HashMap<Key, Cipher>(4) }
+
+    fun encrypt(key: ByteArray, input: ByteArray, offset: Int, length: Int): ByteArray =
+        cipher(encryptors.get(), Cipher.ENCRYPT_MODE, key).doFinal(input, offset, length)
+
+    fun decrypt(key: ByteArray, input: ByteArray, offset: Int, length: Int): ByteArray =
+        cipher(decryptors.get(), Cipher.DECRYPT_MODE, key).doFinal(input, offset, length)
+
+    private fun cipher(cache: HashMap<Key, Cipher>, mode: Int, key: ByteArray): Cipher {
+        val lookup = Key(key)
+        cache[lookup]?.let { return it }
+        if (cache.size >= 8) cache.clear()
+        val created = Cipher.getInstance("AES/ECB/NoPadding")
+        created.init(mode, SecretKeySpec(key, "AES"))
+        cache[lookup] = created
+        return created
+    }
+}
+
 data class Proximity(
     val modelId: Int,
     val lidOpen: Boolean,
@@ -44,38 +76,79 @@ object AppleAdvertisement {
     }
 }
 object ProximityCodec {
-    fun matchesIdentity(address: String, irk: ByteArray): Boolean = runCatching {
-        if (irk.size != 16 || !address.matches(Regex("([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}"))) return false
-        val rpa = address.split(':').map { it.toInt(16).toByte() }.reversed().toByteArray()
-        if ((rpa.u(5) and 0xc0) != 0x40) return false
-        val block = ByteArray(16).also { rpa.copyInto(it, 0, 3, 6) }
-        val cipher = Cipher.getInstance("AES/ECB/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(irk.reversedArray(), "AES"))
-        val hash = cipher.doFinal(block.reversedArray()).reversedArray().copyOf(3)
-        hash.contentEquals(rpa.copyOf(3))
-    }.getOrDefault(false)
+    private val HEX = "0123456789ABCDEF"
+
+    /** Parses "AA:BB:CC:DD:EE:FF" into 6 bytes, or null when malformed. */
+    internal fun parseMac(address: String, out: ByteArray): Boolean {
+        if (address.length != 17) return false
+        for (i in 0 until 6) {
+            val base = i * 3
+            val hi = hexDigit(address[base])
+            val lo = hexDigit(address[base + 1])
+            if (hi < 0 || lo < 0) return false
+            if (i < 5 && address[base + 2] != ':') return false
+            out[i] = ((hi shl 4) or lo).toByte()
+        }
+        return true
+    }
+
+    private fun hexDigit(c: Char): Int = when (c) {
+        in '0'..'9' -> c - '0'
+        in 'a'..'f' -> c - 'a' + 10
+        in 'A'..'F' -> c - 'A' + 10
+        else -> -1
+    }
+
+    fun matchesIdentity(address: String, irk: ByteArray): Boolean {
+        if (irk.size != 16) return false
+        // addr is in display order: A0..A5. The advertisement carries the hash in A3..A5
+        // and the prand in A0..A2 (with the random-address bit set in A0).
+        val addr = ByteArray(6)
+        if (!parseMac(address, addr)) return false
+        if ((addr[0].toInt() and 0xc0) != 0x40) return false
+        // Reference algorithm: rpa = reverse(addr) = [A5,A4,A3,A2,A1,A0]; block[0..2] =
+        // rpa[3..5] = [A2,A1,A0]; cipher input is reverse(block) = [0...0,A0,A1,A2]. The
+        // reversed ciphertext truncated to 3 bytes must equal rpa[0..2] = [A5,A4,A3].
+        val input = ByteArray(16).also {
+            it[13] = addr[0]; it[14] = addr[1]; it[15] = addr[2]
+        }
+        val reversedKey = ByteArray(16).also { k ->
+            for (i in 0 until 16) k[i] = irk[15 - i]
+        }
+        val encrypted = runCatching { AesEcb.encrypt(reversedKey, input, 0, 16) }.getOrNull() ?: return false
+        return encrypted[15] == addr[5] && encrypted[14] == addr[4] && encrypted[13] == addr[3]
+    }
 
     fun decode(data: ByteArray, encryptionKey: ByteArray? = null): Proximity? {
         if (data.size < 11 || data.u(0) != 7 || data.u(1) + 2 != data.size) return null
         val flags = data.u(5)
         val swapped = (flags and 0x20) == 0
-        val decrypted = if (data.size >= 27 && encryptionKey?.size == 16) runCatching {
-            val cipher = Cipher.getInstance("AES/ECB/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(encryptionKey, "AES"))
-            cipher.doFinal(data.takeLast(16).toByteArray())
-        }.getOrNull() else null
+        val decrypted = if (data.size >= 27 && encryptionKey?.size == 16)
+            runCatching { AesEcb.decrypt(encryptionKey, data, data.size - 16, 16) }.getOrNull()
+        else null
         val batteries = if (decrypted != null) {
-            listOf(4 to (if (swapped) 2 else 1), 2 to (if (swapped) 1 else 2), 8 to 3).map { (component, i) ->
-                val raw = decrypted.u(i)
-                Battery(component, (raw and 0x7f).takeIf { it <= 100 && raw != 255 }, raw and 128 != 0 && raw != 255, raw != 255)
-            }
+            val leftIndex = if (swapped) 2 else 1
+            val rightIndex = if (swapped) 1 else 2
+            val l = decrypted.u(leftIndex)
+            val r = decrypted.u(rightIndex)
+            val c = decrypted.u(3)
+            listOf(
+                Battery(4, (l and 0x7f).takeIf { it <= 100 && l != 255 }, l and 128 != 0 && l != 255, l != 255),
+                Battery(2, (r and 0x7f).takeIf { it <= 100 && r != 255 }, r and 128 != 0 && r != 255, r != 255),
+                Battery(8, (c and 0x7f).takeIf { it <= 100 && c != 255 }, c and 128 != 0 && c != 255, c != 255),
+            )
         } else {
             val rawLeft = if (swapped) data.u(6) shr 4 else data.u(6) and 15
             val rawRight = if (swapped) data.u(6) and 15 else data.u(6) shr 4
             val charge = data.u(7) shr 4
-            listOf(Triple(4, rawLeft, if (swapped) 2 else 1), Triple(2, rawRight, if (swapped) 1 else 2), Triple(8, data.u(7) and 15, 4)).map { (component, n, mask) ->
-                Battery(component, when (n) { in 0..9 -> n * 10; in 10..14 -> 100; else -> null }, charge and mask != 0, n != 15)
-            }
+            val leftMask = if (swapped) 2 else 1
+            val rightMask = if (swapped) 1 else 2
+            val caseRaw = data.u(7) and 15
+            listOf(
+                Battery(4, coarseLevel(rawLeft), charge and leftMask != 0, rawLeft != 15),
+                Battery(2, coarseLevel(rawRight), charge and rightMask != 0, rawRight != 15),
+                Battery(8, coarseLevel(caseRaw), charge and 4 != 0, caseRaw != 15),
+            )
         }
         val sourceCount = (data.u(10) shr 2) and 0x03
         val audioState = data.u(10) and 0x03
@@ -83,7 +156,10 @@ object ProximityCodec {
             val b0 = decrypted.u(4)
             val b1 = decrypted.u(5)
             val b2 = decrypted.u(6)
-            if (b0 == 0 && b1 == 0 && b2 == 0) "" else "%02X:%02X:%02X".format(b0, b1, b2)
+            if (b0 == 0 && b1 == 0 && b2 == 0) "" else
+                StringBuilder(8).append(HEX[b0 ushr 4]).append(HEX[b0 and 15]).append(':')
+                    .append(HEX[b1 ushr 4]).append(HEX[b1 and 15]).append(':')
+                    .append(HEX[b2 ushr 4]).append(HEX[b2 and 15]).toString()
         } else {
             ""
         }
@@ -99,6 +175,12 @@ object ProximityCodec {
             audioState = audioState,
             lastConnectSuffix = lastConnectSuffix,
         )
+    }
+
+    private fun coarseLevel(n: Int): Int? = when (n) {
+        in 0..9 -> n * 10
+        in 10..14 -> 100
+        else -> null
     }
 }
 

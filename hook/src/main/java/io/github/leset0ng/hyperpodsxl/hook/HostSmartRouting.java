@@ -177,30 +177,56 @@ final class HostSmartRouting {
         ReloadLifecycle.add(this::close);
     }
 
+    // BluetoothAdapter.getAddress/getName cross Binder and the adapter's service on every
+    // call; these values change only with the adapter state, so cache them briefly.
+    private static final long DEVICE_IDENTITY_TTL_MS = 30_000L;
+    private volatile String cachedLocalMac = "";
+    private volatile long cachedLocalMacAt;
+    private volatile String cachedDeviceName = "";
+    private volatile long cachedDeviceNameAt;
+
     String localBluetoothMac() {
+        long now = SystemClock.elapsedRealtime();
+        if (!cachedLocalMac.isEmpty() && now - cachedLocalMacAt < DEVICE_IDENTITY_TTL_MS) return cachedLocalMac;
+        String resolved = "";
         BluetoothManager manager = context.getSystemService(BluetoothManager.class);
         BluetoothAdapter adapter = manager == null ? null : manager.getAdapter();
         if (adapter != null) {
             try {
                 String mac = adapter.getAddress();
-                if (SmartRoutingCodec.INSTANCE.isValidMac(mac == null ? "" : mac)) return mac;
+                if (SmartRoutingCodec.INSTANCE.isValidMac(mac == null ? "" : mac)) resolved = mac;
             } catch (RuntimeException ignored) {}
         }
-        String fallback = bridge.spatialLocalMac();
-        return SmartRoutingCodec.INSTANCE.isValidMac(fallback == null ? "" : fallback) ? fallback : "";
+        if (resolved.isEmpty()) {
+            String fallback = bridge.spatialLocalMac();
+            if (SmartRoutingCodec.INSTANCE.isValidMac(fallback == null ? "" : fallback)) resolved = fallback;
+        }
+        if (!resolved.isEmpty()) {
+            cachedLocalMac = resolved;
+            cachedLocalMacAt = now;
+        }
+        return resolved;
     }
 
     private String localDeviceName() {
+        long now = SystemClock.elapsedRealtime();
+        if (!cachedDeviceName.isEmpty() && now - cachedDeviceNameAt < DEVICE_IDENTITY_TTL_MS) return cachedDeviceName;
+        String resolved = "";
         BluetoothManager manager = context.getSystemService(BluetoothManager.class);
         BluetoothAdapter adapter = manager == null ? null : manager.getAdapter();
         if (adapter != null) {
             try {
                 String name = adapter.getName();
-                if (name != null && !name.trim().isEmpty()) return name.trim();
+                if (name != null && !name.trim().isEmpty()) resolved = name.trim();
             } catch (RuntimeException ignored) {}
         }
-        String model = Build.MODEL;
-        return (model != null && !model.trim().isEmpty()) ? model.trim() : "Android";
+        if (resolved.isEmpty()) {
+            String model = Build.MODEL;
+            resolved = (model != null && !model.trim().isEmpty()) ? model.trim() : "Android";
+        }
+        cachedDeviceName = resolved;
+        cachedDeviceNameAt = now;
+        return resolved;
     }
 
     boolean isYieldedToPeer() {

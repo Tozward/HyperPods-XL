@@ -93,6 +93,9 @@ final class SpatialHost extends Binder {
     private AudioManager.AudioPlaybackCallback playbackCallback;
     private final ThreadLocal<Boolean> internalProfileAction = ThreadLocal.withInitial(() -> Boolean.FALSE);
     private static final ThreadLocal<Boolean> SUPPRESS_VOLUME_UI = ThreadLocal.withInitial(() -> Boolean.FALSE);
+    /** Set once the legacy preference migration for the current address has completed. */
+    private boolean legacyPreferenceChecked;
+
 
     static boolean isSuppressingVolumeUi() {
         return Boolean.TRUE.equals(SUPPRESS_VOLUME_UI.get());
@@ -206,14 +209,21 @@ final class SpatialHost extends Binder {
             }
         }
     };
+    private long lastWatchdogRefresh;
     private final Runnable watchdog = new Runnable() {
         @Override public void run() {
             synchronized (SpatialHost.this) {
                 if (client == null) return;
-                if (SystemClock.elapsedRealtime() - lastPose > POSE_TIMEOUT_MS) {
+                long now = SystemClock.elapsedRealtime();
+                if (now - lastPose > POSE_TIMEOUT_MS) {
                     stopTracking();
                 } else {
-                    refresh();
+                    // Route/codec state only changes through broadcasts and listeners, which
+                    // already call refresh(); the watchdog just re-reads it at a low rate.
+                    if (now - lastWatchdogRefresh >= 2_000L) {
+                        lastWatchdogRefresh = now;
+                        refresh();
+                    }
                     if (client != null) main.postDelayed(this, 250);
                 }
             }
@@ -305,6 +315,7 @@ final class SpatialHost extends Binder {
             avrcpReady = pendingVolumeSync = false;
             address = target;
             attempted = "";
+            legacyPreferenceChecked = false;
             fixed = preferences.getBoolean(BluetoothAudioWire.FIXED_PREFERENCE + ":" + address, false);
             BluetoothAudioNative.setTarget(address.isEmpty() ? 0 : Long.parseLong(address.replace(":", ""), 16));
         }
@@ -365,6 +376,7 @@ final class SpatialHost extends Binder {
 
     /** Migrates the per-device preference once and suppresses duplicate system rendering. */
     private boolean clearLegacyPreference() throws ReflectiveOperationException {
+        if (legacyPreferenceChecked) return true;
         Object device = legacy.a2dpDevice(address);
         boolean systemEnabled = legacy.isEnabled(system, device);
         String migrated = BluetoothAudioWire.LEGACY_SPATIAL_CLEARED + ":" + address;
@@ -375,9 +387,12 @@ final class SpatialHost extends Binder {
             }
             fixed = systemEnabled;
         }
-        if (!systemEnabled) return true;
-        legacy.setEnabled(system, device, false);
-        return !legacy.isEnabled(system, device);
+        if (systemEnabled) {
+            legacy.setEnabled(system, device, false);
+            if (legacy.isEnabled(system, device)) return false;
+        }
+        legacyPreferenceChecked = true;
+        return true;
     }
 
     private synchronized void setFixedFromSystem(String target, boolean enabled) {
@@ -457,6 +472,7 @@ final class SpatialHost extends Binder {
         death = recipient;
         client = token;
         lastPose = SystemClock.elapsedRealtime();
+        lastWatchdogRefresh = lastPose;
         sequence = -1;
         main.postDelayed(watchdog, 250);
     }
@@ -470,6 +486,23 @@ final class SpatialHost extends Binder {
         death = null;
         main.removeCallbacks(watchdog);
         BluetoothAudioNative.resetPose();
+    }
+
+    /** Fast pose path; identical validation to {@link #pose(Bundle)}. */
+    private boolean poseFast(String target, IBinder token, long captured, long next, float x, float y, float z) {
+        synchronized (this) {
+            if (closed || !ReloadLifecycle.isActive()) return false;
+            if (client == null || !client.equals(token)) return false;
+            if (address.isEmpty() || !address.equalsIgnoreCase(target)) return false;
+            long age = SystemClock.elapsedRealtime() - captured;
+            if (age < 0 || age > 250 || next <= sequence) return false;
+            if (!Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(z)) return false;
+            if (x * x + y * y + z * z > 10.0) return false;
+            BluetoothAudioNative.setPose(x, y, z, captured);
+            sequence = next;
+            lastPose = SystemClock.elapsedRealtime();
+            return true;
+        }
     }
 
     private boolean pose(Bundle request) {
@@ -1080,6 +1113,28 @@ final class SpatialHost extends Binder {
         if (operation == INTERFACE_TRANSACTION) return super.onTransact(operation, data, reply, flags);
         if (Binder.getCallingUid() != Process.BLUETOOTH_UID) throw new SecurityException("Unsupported caller");
         data.enforceInterface(SpatialWire.DESCRIPTOR);
+        if (operation == SpatialWire.POSE_FAST) {
+            String address = data.readString();
+            IBinder token = data.readStrongBinder();
+            long captured = data.readLong();
+            long sequence = data.readLong();
+            float x = data.readFloat(), y = data.readFloat(), z = data.readFloat();
+            data.enforceNoDataAvail();
+            long identity = Binder.clearCallingIdentity();
+            boolean accepted = false;
+            try {
+                accepted = poseFast(address, token, captured, sequence, x, y, z);
+            } catch (RuntimeException error) {
+                DiagnosticLog.w(TAG, "Bluetooth audio bridge pose failed", error);
+            } finally {
+                Binder.restoreCallingIdentity(identity);
+            }
+            if (reply != null) {
+                reply.writeNoException();
+                reply.writeBoolean(accepted);
+            }
+            return true;
+        }
         Bundle request = data.readBundle(getClass().getClassLoader());
         data.enforceNoDataAvail();
         long identity = Binder.clearCallingIdentity();

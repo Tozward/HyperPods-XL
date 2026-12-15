@@ -363,7 +363,8 @@ final class NativeAacpHost {
         // Also discover a socket whose stream was obtained before a module reload.
         if (link == null || link.socket != socket) observe(socket, false);
         if (link == null || link.socket != socket || count > HubWire.MAX_AACP_PACKET) return;
-        List<byte[]> reports = link.reports.feed(Arrays.copyOfRange(buffer, offset, offset + count));
+        // Feed in place; the framer copies each completed frame and never aliases buffer.
+        List<byte[]> reports = link.reports.feed(buffer, offset, count);
         if (reports.isEmpty()) return;
         if (!link.confirmed) {
             link.confirmed = true;

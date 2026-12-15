@@ -8,6 +8,12 @@ public final class SpatialWire {
     public static final String PERMISSION=APP+".permission.SPATIAL";
     public static final String DESCRIPTOR=APP+".Spatial.v2";
     public static final int QUERY=1, FIXED=2, START=3, POSE=4, STOP=5, AUDIO_ROUTE=6, AUDIO_GATE=7, PLAYBACK_QUERY=8, VOLUME=9;
+    /**
+     * Pose fast path: the same semantics as {@link #POSE} but the arguments and the boolean
+     * result are written straight into the Parcel, avoiding two Bundles per frame.
+     * Parcel layout: interface token, address, client binder, captured, sequence, x, y, z.
+     */
+    public static final int POSE_FAST=10;
 
     public static final int GATE_ALLOW = 0;
     public static final int GATE_BLOCK_YIELDED = 1;

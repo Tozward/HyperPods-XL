@@ -67,7 +67,8 @@ sealed interface Event {
 
 object Aacp {
     const val PSM = 0x1001
-    val header get() = byteArrayOf(4, 0, 4, 0)
+    /** The 4-byte AACP header; callers must not mutate this shared array. */
+    val header = byteArrayOf(4, 0, 4, 0)
     // LibrePods 2.0.0-alpha.3 negotiates AACP 1.3 with the AirPods 5 family.
     val handshake get() = byteArrayOf(0, 0, 4, 0, 1, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0)
     fun notifications() = header + byteArrayOf(0x0f, 0, -1, -1, -1, -1)
@@ -126,16 +127,22 @@ object Aacp {
                 if (packet.size < 7) return null
                 val count = packet.u(6)
                 if (count !in 1..8 || packet.size < 7 + count * 5) return null
-                val values = (0 until count).mapNotNull { i ->
+                val values = ArrayList<Battery>(count)
+                for (i in 0 until count) {
                     val pos = 7 + i * 5
                     val component = packet.u(pos)
-                    if (component !in setOf(2, 4, 8)) return@mapNotNull null
+                    if (component != 2 && component != 4 && component != 8) continue
                     val status = packet.u(pos + 3)
-                    Battery(component, packet.u(pos + 2).takeIf { it <= 100 && status != 4 }, status == 1, status != 4)
+                    values.add(Battery(component, packet.u(pos + 2).takeIf { it <= 100 && status != 4 }, status == 1, status != 4))
                 }
                 Event.Batteries(values)
             }
-            9 -> if (packet.size >= 8) Event.Control(packet.u(6), packet.drop(7).map { it.toInt() and 255 }) else null
+            9 -> if (packet.size >= 8) {
+                val size = packet.size - 7
+                val values = ArrayList<Int>(size)
+                for (i in 0 until size) values.add(packet.u(7 + i))
+                Event.Control(packet.u(6), values)
+            } else null
             6 -> {
                 if (packet.size != 8) return null
                 val primary = WearState.fromWire(packet.u(6)) ?: return null
@@ -143,11 +150,12 @@ object Aacp {
                 Event.Wearing(primary, secondary)
             }
             0x1d -> {
-                val fields = packet.drop(6).toByteArray().toString(Charsets.UTF_8).split('\u0000').filter { it.isNotBlank() }
-                val modelIndex = fields.indexOfFirst { it.matches(Regex("A[0-9]{4}")) }
+                val text = String(packet, 6, packet.size - 6, Charsets.UTF_8)
+                val fields = text.split('\u0000').filter { it.isNotBlank() }
+                val modelIndex = fields.indexOfFirst { MODEL_NAME.matches(it) }
                 if (modelIndex < 0) return null
-                val firmware=fields.drop(modelIndex+3).firstOrNull{it.matches(Regex("[0-9]+[A-Z][0-9]+[a-z]?"))}
-                    ?: fields.getOrElse(modelIndex+3){""}
+                val firmware = fields.drop(modelIndex + 3).firstOrNull { FIRMWARE_NAME.matches(it) }
+                    ?: fields.getOrElse(modelIndex + 3) { "" }
                 Event.Information(fields.getOrElse(modelIndex - 1) { "AirPods" }, fields[modelIndex], firmware)
             }
             0x31 -> {
@@ -160,7 +168,7 @@ object Aacp {
                     val length = packet.u(pos + 2) or (packet.u(pos + 3) shl 8)
                     pos += 4
                     if (length > 256 || pos + length > packet.size) return null
-                    if (type in setOf(1, 4) && length == 16) keys[type] = packet.copyOfRange(pos, pos + length)
+                    if ((type == 1 || type == 4) && length == 16) keys[type] = packet.copyOfRange(pos, pos + length)
                     pos += length
                 }
                 Event.Keys(keys)
@@ -168,7 +176,11 @@ object Aacp {
             0x63 -> if (packet.size >= 13 && packet.u(6) == 5 && packet.u(7) == 0
                 && packet.u(9) in 1..2 && (10..12).all { packet.u(it) <= 100 })
                 Event.Equalizer(packet.u(9),packet.u(10),packet.u(11),packet.u(12)) else null
-            0x4e -> if(packet.size == 14) Event.CardStatus(packet.drop(6).map{it.toInt() and 255}) else null
+            0x4e -> if (packet.size == 14) {
+                val values = ArrayList<Int>(8)
+                for (i in 6 until 14) values.add(packet.u(i))
+                Event.CardStatus(values)
+            } else null
             0x4b -> {
                 val length = conversationFrameLength(packet) ?: return null
                 if (length < 0 || packet.size != length) return null
@@ -180,28 +192,32 @@ object Aacp {
                 Event.AudioSource(packet.u(12), formatMac(packet, 6, reversed = true)) else null
             0x2e -> decodeConnectedDevices(packet)
             0x11 -> decodeSmartRouting(packet)
-            0x17 -> MotionCodec.decode(packet)?:MotionCodec.acknowledgement(packet)?:Event.Unknown(opcode,packet.size)
+            0x17 -> MotionCodec.motionOrAcknowledgement(packet)
             0x4c -> decodeAdaptiveVolume(packet)
             else -> Event.Unknown(opcode, packet.size)
         }
     }
     /** Conversation and volume reports both carry a UInt16LE payload size after the opcode. */
-    internal fun audioFrameLength(packet: ByteArray): Int? {
-        if (packet.size < 8) return null
-        if (packet.u(5) != 0) return -1
-        val size = packet.u(6) or (packet.u(7) shl 8)
+    internal fun audioFrameLength(packet: ByteArray): Int? = audioFrameLength(packet, 0, packet.size)
+
+    internal fun audioFrameLength(packet: ByteArray, off: Int, end: Int): Int? {
+        if (end - off < 8) return null
+        if (packet.u(off + 5) != 0) return -1
+        val size = packet.u(off + 6) or (packet.u(off + 7) shl 8)
         // Bound unknown variants so corrupt lengths cannot block the control/motion stream.
         return if (size in 1..64) 8 + size else -1
     }
 
-    internal fun conversationFrameLength(packet: ByteArray): Int? {
-        if (packet.size < 8) return null
-        if (packet.u(5) != 0) return -1
-        val size = packet.u(6) or (packet.u(7) shl 8)
+    internal fun conversationFrameLength(packet: ByteArray): Int? = conversationFrameLength(packet, 0, packet.size)
+
+    internal fun conversationFrameLength(packet: ByteArray, off: Int, end: Int): Int? {
+        if (end - off < 8) return null
+        if (packet.u(off + 5) != 0) return -1
+        val size = packet.u(off + 6) or (packet.u(off + 7) shl 8)
         if (size in 1..64) return 8 + size
         if (size in 180..512) {
-            if (packet.size < 9) return null
-            if (packet.u(8) == 2) return 8 + size
+            if (end - off < 9) return null
+            if (packet.u(off + 8) == 2) return 8 + size
         }
         return -1
     }
@@ -243,15 +259,20 @@ object Aacp {
         }
     }
 
-    internal fun connectedDevicesFrameLength(packet: ByteArray): Int? {
-        if (packet.size < 9) return null
-        val count = packet.u(8)
+    internal fun connectedDevicesFrameLength(packet: ByteArray): Int? =
+        connectedDevicesFrameLength(packet, 0, packet.size)
+
+    internal fun connectedDevicesFrameLength(packet: ByteArray, off: Int, end: Int): Int? {
+        if (end - off < 9) return null
+        val count = packet.u(off + 8)
         return if (count in 0..8) 9 + count * 8 else -1
     }
 
-    internal fun smartRoutingFrameLength(packet: ByteArray): Int? {
-        if (packet.size < 14) return null
-        val payloadLength = packet.u(12) or (packet.u(13) shl 8)
+    internal fun smartRoutingFrameLength(packet: ByteArray): Int? = smartRoutingFrameLength(packet, 0, packet.size)
+
+    internal fun smartRoutingFrameLength(packet: ByteArray, off: Int, end: Int): Int? {
+        if (end - off < 14) return null
+        val payloadLength = packet.u(off + 12) or (packet.u(off + 13) shl 8)
         return if (payloadLength in 1..1024) 14 + payloadLength else -1
     }
 
@@ -259,13 +280,14 @@ object Aacp {
         val expected = connectedDevicesFrameLength(packet) ?: return null
         if (expected < 0 || packet.size < expected) return null
         val count = packet.u(8)
-        val devices = List(count) { i ->
+        val devices = ArrayList<ConnectedPeer>(count)
+        for (i in 0 until count) {
             val offset = 9 + i * 8
-            ConnectedPeer(
+            devices.add(ConnectedPeer(
                 mac = formatMac(packet, offset, reversed = false),
                 info1 = packet.u(offset + 6),
                 info2 = packet.u(offset + 7),
-            )
+            ))
         }
         return Event.ConnectedDevices(devices)
     }
@@ -376,9 +398,18 @@ object Aacp {
     }
 
     private fun formatMac(packet: ByteArray, offset: Int, reversed: Boolean): String {
-        val indices = if (reversed) (offset + 5 downTo offset) else (offset until offset + 6)
-        return indices.joinToString(":") { "%02X".format(packet.u(it)) }
+        val out = StringBuilder(17)
+        for (i in 0 until 6) {
+            if (i > 0) out.append(':')
+            val index = if (reversed) offset + 5 - i else offset + i
+            val value = packet.u(index)
+            out.append(HEX_CHARS[value ushr 4]).append(HEX_CHARS[value and 0x0f])
+        }
+        return out.toString()
     }
+    private val MODEL_NAME = Regex("A[0-9]{4}")
+    private val FIRMWARE_NAME = Regex("[0-9]+[A-Z][0-9]+[a-z]?")
+    private val HEX_CHARS = "0123456789ABCDEF"
 }
 
 /** Latest state from a live stream, for a client that attaches after the initial reports. */
@@ -388,14 +419,21 @@ class AacpReports {
     private val framer = AacpFramer(acceptHandshake = false)
     private val latest = linkedMapOf<Int, ByteArray>()
 
-    fun feed(data: ByteArray): List<ByteArray> = framer.feed(data).also { frames ->
+    fun feed(data: ByteArray): List<ByteArray> = feed(data, 0, data.size)
+
+    fun feed(data: ByteArray, offset: Int, length: Int): List<ByteArray> {
+        val frames = framer.feed(data, offset, length)
+        if (frames.isEmpty()) return frames
         for (frame in frames) {
+            val opcode = frame.u(4)
+            // High-rate motion frames are never part of the replay snapshot; skip decoding them.
+            if (opcode == 0x17) continue
             val event = Aacp.decode(frame) ?: continue
-            val key = when (frame.u(4)) {
+            val key = when (opcode) {
                 // Identity keys are persistent session state. Keep them in the snapshot so a
                 // client attaching after AirCore's initial key exchange can still decrypt case
                 // status advertisements.
-                0x04, 0x06, 0x0e, 0x1d, 0x2e, 0x4e, 0x63 -> frame.u(4)
+                0x04, 0x06, 0x0e, 0x1d, 0x2e, 0x4e, 0x63 -> opcode
                 0x31 -> {
                     val types = (event as? Event.Keys)?.values?.keys?.fold(0) { mask, type ->
                         mask or (1 shl type)
@@ -408,6 +446,7 @@ class AacpReports {
             }
             latest[key] = frame
         }
+        return frames
     }
 
     fun snapshot(): List<ByteArray> = latest.values.toList()
@@ -416,67 +455,146 @@ internal fun ByteArray.u(index: Int) = this[index].toInt() and 255
 
 /** Frame known fixed/length-bearing messages; unknown messages retain their L2CAP SDU boundary. */
 class AacpFramer(private val acceptHandshake: Boolean = true) {
-    private var pending = byteArrayOf()
-    fun feed(data: ByteArray): List<ByteArray> {
-        if (pending.size + data.size > 65536) { pending = byteArrayOf(); return emptyList() }
-        pending += data
-        val result = mutableListOf<ByteArray>()
-        while (pending.isNotEmpty()) {
-            if (pending.size < 4) break
-            if (acceptHandshake && pending.take(4) == listOf<Byte>(0, 0, 4, 0)) {
-                if (pending.size < 16) break
-                pending = pending.drop(16).toByteArray(); continue
+    private var buffer = ByteArray(256)
+    private var start = 0
+    private var end = 0
+
+    fun feed(data: ByteArray): List<ByteArray> = feed(data, 0, data.size)
+
+    fun feed(data: ByteArray, offset: Int, length: Int): List<ByteArray> {
+        if (length <= 0) return emptyList()
+        val pending = end - start
+        if (pending + length > 65536) {
+            start = 0
+            end = 0
+            return emptyList()
+        }
+        if (buffer.size - end < length) {
+            if (buffer.size < pending + length) {
+                var capacity = buffer.size
+                while (capacity < pending + length) capacity = capacity shl 1
+                buffer = buffer.copyOf(capacity)
             }
-            if (!pending.copyOfRange(0, 4).contentEquals(Aacp.header)) {
-                pending = pending.drop(1).toByteArray(); continue
+            if (start > 0) {
+                System.arraycopy(buffer, start, buffer, 0, pending)
+                start = 0
+                end = pending
             }
-            if (pending.size < 7) break
-            val size = when (pending.u(4)) {
-                4 -> 7 + pending.u(6) * 5
+        }
+        System.arraycopy(data, offset, buffer, end, length)
+        end += length
+
+        val result = ArrayList<ByteArray>(4)
+        while (start < end) {
+            val available = end - start
+            if (available < 4) break
+            if (acceptHandshake && isHandshake(buffer, start)) {
+                if (available < 16) break
+                start += 16
+                continue
+            }
+            if (!isHeader(buffer, start)) {
+                start++
+                continue
+            }
+            if (available < 7) break
+            val opcode = buffer[start + 4].toInt() and 255
+            val size = when (opcode) {
+                4 -> 7 + (buffer[start + 6].toInt() and 255) * 5
                 9 -> 11
                 6 -> 8
-                0x31 -> keyLength(pending) ?: break
+                0x31 -> keyLength(buffer, start, end) ?: break
                 0x63 -> 13
                 0x4e -> 14
-                0x4b -> Aacp.conversationFrameLength(pending) ?: break
-                0x4c -> Aacp.audioFrameLength(pending) ?: break
+                0x4b -> Aacp.conversationFrameLength(buffer, start, end) ?: break
+                0x4c -> Aacp.audioFrameLength(buffer, start, end) ?: break
                 0x0e -> 13
-                0x11 -> Aacp.smartRoutingFrameLength(pending) ?: break
-                0x2e -> Aacp.connectedDevicesFrameLength(pending) ?: break
-                0x17 -> MotionCodec.frameLength(pending)?:break
-                else -> (4..pending.size - 4).firstOrNull { pending.copyOfRange(it, it + 4).contentEquals(Aacp.header) } ?: pending.size
+                0x11 -> Aacp.smartRoutingFrameLength(buffer, start, end) ?: break
+                0x2e -> Aacp.connectedDevicesFrameLength(buffer, start, end) ?: break
+                0x17 -> MotionCodec.frameLength(buffer, start, end) ?: break
+                else -> {
+                    val next = findHeader(buffer, start + 4, end)
+                    if (next != null) next - start else available
+                }
             }
             if (size !in 6..4096) {
-                if (pending.u(4) == 0x4b || pending.u(4) == 0x4c) {
+                if (opcode == 0x4b || opcode == 0x4c) {
                     // Resynchronize on an actual AACP header. Byte-at-a-time
                     // skipping could mistake corrupt length bytes followed by
                     // the next frame for a 16-byte handshake and swallow it.
-                    val next = (4..pending.size - 4).firstOrNull {
-                        pending.copyOfRange(it, it + 4).contentEquals(Aacp.header)
+                    val next = findHeader(buffer, start + 4, end)
+                    if (next != null) {
+                        start = next
+                        continue
                     }
-                    if (next != null) { pending = pending.drop(next).toByteArray(); continue }
-                    val prefix = (3 downTo 1).firstOrNull {
-                        pending.takeLast(it).toByteArray().contentEquals(Aacp.header.copyOf(it))
-                    } ?: 0
-                    pending = pending.takeLast(prefix).toByteArray(); break
+                    var prefix = 0
+                    for (n in 3 downTo 1) {
+                        if (available >= n && matchesHeaderPrefix(buffer, end - n, n)) {
+                            prefix = n
+                            break
+                        }
+                    }
+                    if (prefix > 0) System.arraycopy(buffer, end - prefix, buffer, 0, prefix)
+                    start = 0
+                    end = prefix
+                    break
                 }
-                pending = byteArrayOf(); break
+                start = 0
+                end = 0
+                break
             }
-            if (pending.size < size) break
-            result += pending.copyOfRange(0, size)
-            pending = pending.copyOfRange(size, pending.size)
+            if (available < size) break
+            result.add(buffer.copyOfRange(start, start + size))
+            start += size
+        }
+        val remaining = end - start
+        if (remaining <= 0) {
+            start = 0
+            end = 0
+        } else if (start > 0) {
+            System.arraycopy(buffer, start, buffer, 0, remaining)
+            start = 0
+            end = remaining
         }
         return result
     }
-    private fun keyLength(p: ByteArray): Int? {
-        if (p.u(6) > 8) return 65537
-        var pos = 7
-        repeat(p.u(6)) {
-            if (pos + 4 > p.size) return null
+
+    private fun keyLength(p: ByteArray, off: Int, end: Int): Int? {
+        if (p.u(off + 6) > 8) return 65537
+        var pos = off + 7
+        repeat(p.u(off + 6)) {
+            if (pos + 4 > end) return null
             val length = p.u(pos + 2) or (p.u(pos + 3) shl 8)
             if (length > 256) return 65537
             pos += 4 + length
         }
-        return pos
+        return pos - off
+    }
+
+    private companion object {
+        fun isHeader(p: ByteArray, off: Int): Boolean =
+            p[off] == 4.toByte() && p[off + 1] == 0.toByte() &&
+                p[off + 2] == 4.toByte() && p[off + 3] == 0.toByte()
+
+        fun isHandshake(p: ByteArray, off: Int): Boolean =
+            p[off] == 0.toByte() && p[off + 1] == 0.toByte() &&
+                p[off + 2] == 4.toByte() && p[off + 3] == 0.toByte()
+
+        fun matchesHeaderPrefix(p: ByteArray, off: Int, length: Int): Boolean {
+            for (i in 0 until length) {
+                val expected = when (i) { 0 -> 4; 2 -> 4; else -> 0 }
+                if (p[off + i].toInt() and 255 != expected) return false
+            }
+            return true
+        }
+
+        fun findHeader(p: ByteArray, from: Int, end: Int): Int? {
+            var i = from
+            while (i + 4 <= end) {
+                if (isHeader(p, i)) return i
+                i++
+            }
+            return null
+        }
     }
 }

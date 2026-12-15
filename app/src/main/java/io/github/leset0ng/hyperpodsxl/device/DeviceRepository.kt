@@ -599,9 +599,21 @@ object DeviceRepository {
     private val diagnosticsWriter=Executors.newSingleThreadScheduledExecutor{Thread(it,"diagnostics").apply{isDaemon=true}}
     private var pendingDiagnostics:ScheduledFuture<*>?=null
     /** Writes the snapshot within [DIAGNOSTICS_DELAY_MS], off the caller's thread. */
+    /**
+     * Diagnostics are only consumed by an export or the crash handler, so a quiet device should
+     * not rewrite the JSON file after every state change. [markDiagnosticsDirty] schedules one
+     * deferred write; [flushDiagnostics] still writes immediately.
+     */
+    @Volatile private var diagnosticsDirty = false
     fun saveDiagnostics() = synchronized(diagnosticsWriter) {
+        diagnosticsDirty = true
         if(pendingDiagnostics?.isDone==false)return@synchronized
-        pendingDiagnostics=diagnosticsWriter.schedule({writeDiagnostics()},DIAGNOSTICS_DELAY_MS,TimeUnit.MILLISECONDS)
+        pendingDiagnostics=diagnosticsWriter.schedule({writeDiagnosticsIfDirty()},DIAGNOSTICS_DELAY_MS,TimeUnit.MILLISECONDS)
+    }
+    private fun writeDiagnosticsIfDirty() {
+        if (!diagnosticsDirty) return
+        diagnosticsDirty = false
+        writeDiagnostics()
     }
     /** Writes now on this thread: the service stopping, an export, or a crash. */
     fun flushDiagnostics() {
@@ -609,6 +621,7 @@ object DeviceRepository {
         writeDiagnostics()
     }
     @Synchronized private fun writeDiagnostics() {
+        diagnosticsDirty = false
         runCatching {
             val json=diagnosticSnapshot()
             val file=android.util.AtomicFile(File(app.filesDir,"diagnostics.json"))

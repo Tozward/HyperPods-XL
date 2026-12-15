@@ -27,6 +27,7 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.Collections;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -40,6 +41,19 @@ import java.util.concurrent.atomic.AtomicInteger;
 /** Extends the existing native selector with acknowledged adaptive control. */
 final class NativeControlPanelAdapter {
     private static final float DISABLED_ALPHA = 0.3f;
+    private static final char[] HEX = "0123456789ABCDEF".toCharArray();
+    /** getIdentifier walks the host's resource tables; the same names are looked up on every refresh. */
+    private final Map<String, Integer> resourceIds = new HashMap<>();
+
+    private int resourceId(View view, String name, String type) {
+        String pkg = view.getContext().getPackageName();
+        String key = pkg + '|' + type + '|' + name;
+        Integer cached = resourceIds.get(key);
+        if (cached != null) return cached;
+        int id = view.getResources().getIdentifier(name, type, pkg);
+        resourceIds.put(key, id);
+        return id;
+    }
     private static volatile NativeControlPanelAdapter installedAdapter;
     private static final Uri REPOSITORY = Uri.parse("content://com.android.bluetooth.ble.app.headsetdata.provider/airpodsRepository");
     private final SharedPreferences preferences;
@@ -203,8 +217,7 @@ final class NativeControlPanelAdapter {
                 String target = info == null ? null : (String) adapter.address.get(info);
                 if (adapter.artworkTarget(target)) {
                     View detail = (View) chain.getThisObject();
-                    int icon = detail.getResources().getIdentifier("circulate_airpods_headset_icon", "drawable",
-                        detail.getContext().getPackageName());
+                    int icon = adapter.resourceId(detail, "circulate_airpods_headset_icon", "drawable");
                     if (icon != 0) return icon;
                 }
             } catch (ReflectiveOperationException | RuntimeException error) {
@@ -460,8 +473,8 @@ final class NativeControlPanelAdapter {
         Context context = detail.getContext();
         String pkg = context.getPackageName();
         maybeRequestStealthWake(detail);
-        int cardId = detail.getResources().getIdentifier("anc_select_card", "id", pkg);
-        int titleId = detail.getResources().getIdentifier("anc_card_text", "id", pkg);
+        int cardId = resourceId(detail, "anc_select_card", "id");
+        int titleId = resourceId(detail, "anc_card_text", "id");
         if (cardId == 0 || titleId == 0) return false;
         View view = detail.findViewById(cardId);
         View title = detail.findViewById(titleId);
@@ -480,9 +493,9 @@ final class NativeControlPanelAdapter {
         if (panel == null) {
             if (card.getChildCount() != 3) return false;
             for (int i = 0; i < 3; i++) if (!itemType.isInstance(card.getChildAt(i))) return false;
-            int iconId = detail.getResources().getIdentifier("headset_noise_cancel_selector", "drawable", pkg);
-            int textId = detail.getResources().getIdentifier("circulate_headset_control_anc_noise_cancel", "string", pkg);
-            int toolsTextId = detail.getResources().getIdentifier("tools_text", "id", pkg);
+            int iconId = resourceId(detail, "headset_noise_cancel_selector", "drawable");
+            int textId = resourceId(detail, "circulate_headset_control_anc_noise_cancel", "string");
+            int toolsTextId = resourceId(detail, "tools_text", "id");
             if (iconId == 0 || textId == 0 || toolsTextId == 0) return false;
             // Add through the native API so its internal item list and index3 agree.
             // Keep the native backing-list indexes; only the visual child order changes.
@@ -547,9 +560,9 @@ final class NativeControlPanelAdapter {
         try {
             Context host = adaptive.getContext();
             String pkg = host.getPackageName();
-            int iconId = host.getResources().getIdentifier("tools_icon", "id", pkg);
-            int selected = host.getResources().getIdentifier("headset_control_select_item_text_selected", "color", pkg);
-            int unselected = host.getResources().getIdentifier("headset_control_select_item_text_unselected", "color", pkg);
+            int iconId = resourceId(adaptive, "tools_icon", "id");
+            int selected = resourceId(adaptive, "headset_control_select_item_text_selected", "color");
+            int unselected = resourceId(adaptive, "headset_control_select_item_text_unselected", "color");
             if (iconId == 0 || selected == 0 || unselected == 0 ||
                 !(adaptive.findViewById(iconId) instanceof ImageView icon)) return;
             Context module = host.createPackageContext(NativeControlWire.APP, 0);
@@ -608,7 +621,7 @@ final class NativeControlPanelAdapter {
             main.postDelayed(synchronize, 8_200L);
             clicked.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
             String target = panel.address;
-            String wireValue = String.format(Locale.ROOT, "%02X", targetMode);
+            String wireValue = new String(new char[]{HEX[(targetMode >> 4) & 0xf], HEX[targetMode & 0xf]});
             Context context = clicked.getContext().getApplicationContext();
             pendingCommands.incrementAndGet();
             try { commands.execute(() -> {
@@ -676,7 +689,7 @@ final class NativeControlPanelAdapter {
                 }
             }
             if (bound && !applied) {
-                int id = view.getResources().getIdentifier("device_item", "id", view.getContext().getPackageName());
+                int id = resourceId(view, "device_item", "id");
                 View icon = id == 0 ? null : view.findViewById(id);
                 int drawable = (int) artwork.invoke(view, info);
                 if (drawable != 0 && icon instanceof ImageView image) image.setImageResource(drawable);
@@ -799,7 +812,7 @@ final class NativeControlPanelAdapter {
     }
 
     private void applySelectCardAvailability(View detail, String idName, String pkg, boolean enabled, boolean clickable, boolean disconnected) {
-        int cardId = detail.getResources().getIdentifier(idName, "id", pkg);
+        int cardId = resourceId(detail, idName, "id");
         if (cardId == 0 || !(detail.findViewById(cardId) instanceof ViewGroup card)) return;
         float alpha = disconnected ? DISABLED_ALPHA : 1.0f;
         for (int i = 0; i < card.getChildCount(); i++) {
@@ -807,17 +820,13 @@ final class NativeControlPanelAdapter {
             if (disconnected && item.isSelected()) item.setSelected(false);
             if (item.isEnabled() != enabled) item.setEnabled(enabled);
             if (item.isClickable() != clickable) item.setClickable(clickable);
-            setItemAlpha(item, contextPkg(card), alpha);
+            setItemAlpha(item, alpha);
         }
     }
 
-    private static String contextPkg(View view) {
-        return view.getContext().getPackageName();
-    }
-
-    private static void setItemAlpha(View item, String pkg, float alpha) {
-        int iconId = item.getResources().getIdentifier("tools_icon", "id", pkg);
-        int textId = item.getResources().getIdentifier("tools_text", "id", pkg);
+    private void setItemAlpha(View item, float alpha) {
+        int iconId = resourceId(item, "tools_icon", "id");
+        int textId = resourceId(item, "tools_text", "id");
         View icon = iconId == 0 ? null : item.findViewById(iconId);
         View text = textId == 0 ? null : item.findViewById(textId);
         if (icon != null || text != null) {
@@ -830,7 +839,7 @@ final class NativeControlPanelAdapter {
     }
 
     private void applySynergyAvailability(View detail, String idName, String pkg, boolean disconnected) {
-        int id = detail.getResources().getIdentifier(idName, "id", pkg);
+        int id = resourceId(detail, idName, "id");
         View synergy = id == 0 ? null : detail.findViewById(id);
         if (synergy == null) return;
         synergy.setEnabled(!disconnected);
@@ -847,8 +856,8 @@ final class NativeControlPanelAdapter {
         }
     }
 
-    private static void applyVolumeAvailability(View detail, String pkg, boolean disconnected) {
-        int sliderId = detail.getResources().getIdentifier("volume_row_sliderr", "id", pkg);
+    private void applyVolumeAvailability(View detail, String pkg, boolean disconnected) {
+        int sliderId = resourceId(detail, "volume_row_sliderr", "id");
         View slider = sliderId == 0 ? null : detail.findViewById(sliderId);
         float alpha = disconnected ? DISABLED_ALPHA : 1.0f;
         if (slider != null) {
@@ -857,7 +866,7 @@ final class NativeControlPanelAdapter {
             if (slider.getAlpha() != alpha) slider.setAlpha(alpha);
         }
         for (String name : new String[] {"volume_icon", "volume_title"}) {
-            int viewId = detail.getResources().getIdentifier(name, "id", pkg);
+            int viewId = resourceId(detail, name, "id");
             View part = viewId == 0 ? null : detail.findViewById(viewId);
             if (part != null && part.getAlpha() != alpha) part.setAlpha(alpha);
         }

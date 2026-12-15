@@ -7,11 +7,18 @@ package io.github.leset0ng.hyperpodsxl.protocol
 internal object IoSerial {
     fun dictionary(bytes:ByteArray):Map<*,*>? = runCatching {
         require(bytes.size in 8..16384 && bytes.take(4)==listOf<Byte>(0xd3.toByte(),0,0,0))
-        Reader(bytes).value(0) as? Map<*,*>
+        Reader(bytes, 4).value(0) as? Map<*,*>
     }.getOrNull()
 
-    private class Reader(private val bytes:ByteArray) {
-        private var offset=4
+    /** Reads a dictionary embedded in a larger buffer without copying its bytes first. */
+    fun dictionary(bytes:ByteArray, start:Int, length:Int):Map<*,*>? = runCatching {
+        require(length in 8..16384 && start >= 0 && start + length <= bytes.size)
+        require(bytes.u(start) == 0xd3 && bytes.u(start + 1) == 0 && bytes.u(start + 2) == 0 && bytes.u(start + 3) == 0)
+        Reader(bytes, start + 4).value(0) as? Map<*,*>
+    }.getOrNull()
+
+    private class Reader(private val bytes:ByteArray, start:Int) {
+        private var offset=start
         private val objects=mutableListOf<Any?>()
         private fun word():Long {
             require(offset+4<=bytes.size)

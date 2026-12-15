@@ -85,6 +85,14 @@ class MotionTest {
         val negative=Quaternion(-q.x,-q.y,-q.z,-q.w)
         q.rotationVector().zip(negative.rotationVector()).forEach{(a,b)->assertEquals(a,b,1e-8)}
     }
+    @Test fun inspectReturnsTheSamePoseAndDescriptorsInOnePass(){
+        val packet=frame(true,15)
+        val collected=mutableListOf<MotionCodec.SensorService>()
+        val motion=MotionCodec.inspect(packet,15,collected)
+        assertEquals(MotionCodec.decode(packet,15),motion)
+        assertEquals(MotionCodec.services(packet),collected)
+        assertNull(MotionCodec.inspect(packet,16,null))
+    }
     @Test fun realServiceAcknowledgementIsNotAcceptedAsOrientation(){
         val ack=Aacp.header+byteArrayOf(0x17,0,0,0,16,0,8,0,8,6,16,1,0x4a,2,8,16)
         assertEquals(Event.MotionAcknowledgement(16),Aacp.decode(ack))

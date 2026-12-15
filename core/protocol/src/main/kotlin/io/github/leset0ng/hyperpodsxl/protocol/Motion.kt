@@ -22,6 +22,14 @@ data class Quaternion(val x:Double,val y:Double,val z:Double,val w:Double) {
         val a=2*atan2(n,q.w)/n
         return listOf(q.x*a,q.y*a,q.z*a)
     }
+    /** Writes the rotation vector into [out] without allocating. */
+    internal fun rotationVectorInto(out:DoubleArray) {
+        val nx=normalized().let{if(it.w<0)Quaternion(-it.x,-it.y,-it.z,-it.w)else it}
+        val n=sqrt(nx.x*nx.x+nx.y*nx.y+nx.z*nx.z)
+        if(n<1e-8){out[0]=0.0;out[1]=0.0;out[2]=0.0;return}
+        val a=2*atan2(n,nx.w)/n
+        out[0]=nx.x*a;out[1]=nx.y*a;out[2]=nx.z*a
+    }
 }
 
 object MotionCodec {
@@ -41,41 +49,64 @@ object MotionCodec {
         return envelope(byteArrayOf(8)+varint(sequence)+byteArrayOf(0x42)+varint(setting.size)+setting)
     }
     data class SensorService(val id:Int,val name:String,val maxReportSize:Int,val protectedAccess:Boolean)
-    fun services(p:ByteArray):List<SensorService> {
-        val top=wxFields(p)?:return emptyList()
-        return top.filter{it.id==5}.mapNotNull{field->
-            val descriptor=fields(field.bytes?:return@mapNotNull null)?:return@mapNotNull null
-            val id=descriptor.firstOrNull{it.id==1}?.number?:return@mapNotNull null
-            if(id !in 1..255)return@mapNotNull null
-            val metadata=IoSerial.dictionary(descriptor.firstOrNull{it.id==2}?.bytes?:return@mapNotNull null)?:return@mapNotNull null
-            val name=metadata["AccessoryService"] as? String?:return@mapNotNull null
-            if(!name.matches(Regex("[A-Za-z0-9_-]{1,48}")))return@mapNotNull null
+    private val SERVICE_NAME = Regex("[A-Za-z0-9_-]{1,48}")
+    fun services(p:ByteArray):List<SensorService> = services(p, 0, p.size)
+    internal fun services(p:ByteArray, off:Int, end:Int):List<SensorService> {
+        val top=wxFields(p, off, end)?:return emptyList()
+        val result=ArrayList<SensorService>(2)
+        collectServices(p, top, result)
+        return result
+    }
+    private fun collectServices(p:ByteArray, top:List<Field>, result:MutableList<SensorService>) {
+        for(field in top) {
+            if (field.id != 5 || field.length <= 0) continue
+            val descriptor=fields(p, field.start, field.end)?:continue
+            val id=descriptor.firstOrNull{it.id==1}?.number?:continue
+            if(id !in 1..255)continue
+            val metaField=descriptor.firstOrNull{it.id==2}?:continue
+            if(metaField.length<=0)continue
+            val metadata=IoSerial.dictionary(p, metaField.start, metaField.length)?:continue
+            val name=metadata["AccessoryService"] as? String?:continue
+            if(!SERVICE_NAME.matches(name))continue
             val size=(metadata["MaxReportSize"] as? Long)?.takeIf{it in 1..4096}?.toInt()?:0
-            SensorService(id.toInt(),name,size,metadata["ProtectedAccess"]==true)
+            result.add(SensorService(id.toInt(),name,size,metadata["ProtectedAccess"]==true))
         }
+    }
+    /**
+     * Decodes a frame once and optionally collects its sensor descriptors, so the
+     * host's per-packet path parses the protobuf envelope only once.
+     */
+    fun inspect(p:ByteArray, expectedService:Int?, servicesOut:MutableList<SensorService>?):Event.Motion? {
+        val top=wxFields(p, 0, p.size)?:return null
+        if (servicesOut!=null) collectServices(p, top, servicesOut)
+        return decodeFrom(p, top, expectedService)
     }
     fun rtBuddySetup():List<ByteArray> = listOf(
         byteArrayOf(0,0,0,0,1,0,3,0,0,0,0,0,0,0,0,0),byteArrayOf(4,0,0,0,1,0,0),
         byteArrayOf(0,0,4,0,1,0,3,0,0,0,0,0,0,0,0,0),byteArrayOf(4,0,4,0,1,0,0)
     )
     /** Total frame length, excluding no bytes. Null means not enough header bytes. */
-    fun frameLength(p:ByteArray):Int? {
-        if(p.size<12)return null
-        val descriptor=p.u(6) or (p.u(7) shl 8) or (p.u(8) shl 16) or (p.u(9) shl 24)
+    fun frameLength(p:ByteArray):Int? = frameLength(p, 0, p.size)
+    internal fun frameLength(p:ByteArray, off:Int, end:Int):Int? {
+        if(end-off<12)return null
+        val descriptor=p.u(off+6) or (p.u(off+7) shl 8) or (p.u(off+8) shl 16) or (p.u(off+9) shl 24)
         // RTBuddy carries discovery/control descriptors as well as sensor data.
         // Their body is still length-delimited; rejecting one used to discard the
         // rest of the read, including any later motion frame in the same batch.
         if(descriptor<=0||descriptor and (descriptor-1)!=0)return -1
-        val length=p.u(10) or (p.u(11) shl 8)
+        val length=p.u(off+10) or (p.u(off+11) shl 8)
         return if(length in 1..4000)12+length else -1
     }
-    private data class Field(val id:Int,val number:Long?=null,val bytes:ByteArray?=null)
-    private fun fields(p:ByteArray):List<Field>? {
-        var pos=0
+    /** A protobuf field referencing bytes inside the frame; no slices are copied. */
+    private class Field(val id:Int,val number:Long?,val start:Int,val end:Int) {
+        val length get() = end - start
+    }
+    private fun fields(p:ByteArray, from:Int, to:Int):List<Field>? {
+        var pos=from
         fun varint():Long? {
             var result=0L
             for(i in 0..9){
-                if(pos>=p.size)return null
+                if(pos>=to)return null
                 val b=p.u(pos++)
                 if(i==9&&b>1)return null
                 result=result or ((b and 127).toLong() shl (7*i))
@@ -84,48 +115,62 @@ object MotionCodec {
             return null
         }
         val result=mutableListOf<Field>()
-        while(pos<p.size){
+        while(pos<to){
             if(result.size>=128)return null
             val key=varint()?:return null
             if(key<=0||key>Int.MAX_VALUE)return null
             val id=(key ushr 3).toInt()
             if(id==0)return null
             when((key and 7).toInt()){
-                0->result+=Field(id,number=varint()?:return null)
-                2->{val n=varint()?:return null;if(n<0||n>p.size-pos)return null
-                    result+=Field(id,bytes=p.copyOfRange(pos,pos+n.toInt()));pos+=n.toInt()}
-                1,5->{val n=if((key and 7L)==1L)8 else 4;if(pos+n>p.size)return null;pos+=n}
+                0->result+=Field(id,varint()?:return null,0,0)
+                2->{val n=varint()?:return null;if(n<0||n>to-pos)return null
+                    val next=pos+n.toInt()
+                    result+=Field(id,null,pos,next);pos=next}
+                1,5->{val n=if((key and 7L)==1L)8 else 4;if(pos+n>to)return null;pos+=n}
                 else->return null
             }
         }
         return result
     }
-    private fun wxFields(p:ByteArray):List<Field>? {
-        if(p.size<12||!p.copyOfRange(0,4).contentEquals(Aacp.header)||p.u(4)!=0x17||p.u(5)!=0||frameLength(p)!=p.size||p.u(6)!=0||p.u(7)!=0||p.u(8)!=16||p.u(9)!=0)return null
-        val body=p.copyOfRange(12,p.size)
-        fields(body)?.let{return it}
+    private fun wxFields(p:ByteArray, off:Int, end:Int):List<Field>? {
+        val size=end-off
+        if(size<12||p[off]!=4.toByte()||p[off+1]!=0.toByte()||p[off+2]!=4.toByte()||p[off+3]!=0.toByte()||
+            p.u(off+4)!=0x17||p.u(off+5)!=0||frameLength(p,off,end)!=size||
+            p.u(off+6)!=0||p.u(off+7)!=0||p.u(off+8)!=16||p.u(off+9)!=0)return null
+        fields(p,off+12,end)?.let{return it}
         // WX log types with bit 4 carry a two-byte trailer outside the protobuf.
-        if(body.size<3)return null
-        val trimmed=fields(body.copyOf(body.size-2))?:return null
+        if(size<15)return null
+        val trimmed=fields(p,off+12,end-2)?:return null
         return trimmed.takeIf{(it.firstOrNull{field->field.id==2}?.number?:0) and 4L !=0L}
     }
     fun decode(p:ByteArray,expectedService:Int?=null):Event.Motion? {
-        val top=wxFields(p)?:return null
+        val top=wxFields(p, 0, p.size)?:return null
+        return decodeFrom(p, top, expectedService)
+    }
+    /** Decodes a frame that [AacpFramer] already isolated, without copying it. */
+    internal fun decode(p:ByteArray, off:Int, end:Int, expectedService:Int?):Event.Motion? {
+        val top=wxFields(p, off, end)?:return null
+        return decodeFrom(p, top, expectedService)
+    }
+    private fun decodeFrom(p:ByteArray, top:List<Field>, expectedService:Int?):Event.Motion? {
         for(f in top){
-            if(f.id !in listOf(3,7)||f.bytes==null)continue
-            val nested=fields(f.bytes)?:continue
+            if((f.id!=3&&f.id!=7)||f.length<=0)continue
+            val nested=fields(p, f.start, f.end)?:continue
             val service=if(f.id==7)nested.firstOrNull{it.id==1}?.number?.toInt()?:continue else -1
             if(service!=-1 && if(expectedService!=null)service!=expectedService else service !in listOf(6,14,16))continue
-            for(blob in nested.filter{it.id==3}.mapNotNull{it.bytes}){
-                if(blob.size<58||blob.u(0)!=1||blob.u(9)!=3)continue
-                val flags=blob.u(10) or (blob.u(11) shl 8)
+            for(field in nested){
+                if(field.id!=3||field.length<58)continue
+                val blob=field.start
+                if(p.u(blob)!=1||p.u(blob+9)!=3)continue
+                val flags=p.u(blob+10) or (p.u(blob+11) shl 8)
                 val side=when{
                     (flags and 0x4000)!=0->1 // Left
                     (flags and 0x8000)!=0->2 // Right
                     else->0
                 }
-                fun signed(i:Int)=((blob.u(i) or (blob.u(i+1) shl 8)).toShort().toInt())/32768.0
-                val x=signed(20);val y=signed(22);val z=signed(24)
+                val x=((p.u(blob+20) or (p.u(blob+21) shl 8)).toShort().toInt())/32768.0
+                val y=((p.u(blob+22) or (p.u(blob+23) shl 8)).toShort().toInt())/32768.0
+                val z=((p.u(blob+24) or (p.u(blob+25) shl 8)).toShort().toInt())/32768.0
                 val n=x*x+y*y+z*z
                 if(n !in 0.01..1.01)continue
                 return Event.Motion(Quaternion(x,y,z,sqrt(max(0.0,1-n))).normalized(),service,side)
@@ -133,10 +178,26 @@ object MotionCodec {
         }
         return null
     }
-    fun acknowledgement(p:ByteArray):Event.MotionAcknowledgement? {
-        val top=wxFields(p)?:return null
-        for(f in top.filter{it.id==9}){
-            val nested=fields(f.bytes?:continue)?:continue
+    /** Motion or acknowledgement, parsing the envelope once for both variants. */
+    fun motionOrAcknowledgement(p:ByteArray):Event? = motionOrAcknowledgement(p, 0, p.size)
+    internal fun motionOrAcknowledgement(p:ByteArray, off:Int, end:Int):Event? {
+        val top=wxFields(p, off, end)?:return Event.Unknown(0x17, end - off)
+        decodeFrom(p, top, null)?.let{return it}
+        for(f in top){
+            if(f.id!=9||f.length<=0)continue
+            val nested=fields(p, f.start, f.end)?:continue
+            val service=nested.firstOrNull{it.id==1}?.number?:continue
+            val error=nested.firstOrNull{it.id==2}?.number?:0
+            if(service in 0..255)return Event.MotionAcknowledgement(service.toInt(),error)
+        }
+        return Event.Unknown(0x17, end - off)
+    }
+    fun acknowledgement(p:ByteArray):Event.MotionAcknowledgement? = acknowledgement(p, 0, p.size)
+    internal fun acknowledgement(p:ByteArray, off:Int, end:Int):Event.MotionAcknowledgement? {
+        val top=wxFields(p, off, end)?:return null
+        for(f in top){
+            if(f.id!=9||f.length<=0)continue
+            val nested=fields(p, f.start, f.end)?:continue
             val service=nested.firstOrNull{it.id==1}?.number?:continue
             val error=nested.firstOrNull{it.id==2}?.number?:0
             if(service in 0..255)return Event.MotionAcknowledgement(service.toInt(),error)
@@ -225,6 +286,30 @@ class MotionCalibration {
         fun apply(matrix:List<Double>,vector:List<Double>):List<Double> {
             require(matrix.size==9&&matrix.all{it.isFinite()}&&vector.size==3&&vector.all{it.isFinite()})
             return (0..2).map{r->(0..2).sumOf{c->matrix[r*3+c]*vector[c]}}
+        }
+        /** Same math as [apply] but writes into [out] and validates the matrix once. */
+        internal fun applyInto(matrix:List<Double>,x:Double,y:Double,z:Double,out:DoubleArray) {
+            require(x.isFinite()&&y.isFinite()&&z.isFinite())
+            require(matrix.size==9&&matrix.all{it.isFinite()})
+            out[0]=matrix[0]*x+matrix[1]*y+matrix[2]*z
+            out[1]=matrix[3]*x+matrix[4]*y+matrix[5]*z
+            out[2]=matrix[6]*x+matrix[7]*y+matrix[8]*z
+        }
+        internal fun toHeadToStageInto(x:Double,y:Double,z:Double,out:DoubleArray) {
+            require(x.isFinite()&&y.isFinite()&&z.isFinite())
+            val yaw=z
+            val pitch=-x
+            val cy=cos(yaw/2)
+            val sy=sin(yaw/2)
+            val cp=cos(pitch/2)
+            val sp=sin(pitch/2)
+            val qw=cy*cp
+            val qx=cy*sp
+            val qy=sy*sp
+            val qz=sy*cp
+            val magnitude=sqrt(qx*qx+qy*qy+qz*qz)
+            val scale=if(magnitude>1e-8)2*atan2(magnitude,qw)/magnitude else 2.0
+            out[0]=qx*scale;out[1]=qy*scale;out[2]=qz*scale
         }
         /** Converts calibrated HID components into Dolby's Rz(yaw) * Rx(pitch) vector. */
         fun toHeadToStage(hid: List<Double>): List<Double> {

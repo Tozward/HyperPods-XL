@@ -113,6 +113,13 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
     private long lastHeardAt;
     private long lastPanelWakeAt;
     private boolean closed;
+    // Hot preference values read on every publish(); kept in sync by a change listener.
+    private volatile boolean popupEnabled = true;
+    private volatile boolean batteryAlerts = true;
+    private volatile boolean autoConnect = true;
+    private volatile boolean smartRoutingEnabled;
+    private volatile int panelProduct = -1;
+    private SharedPreferences.OnSharedPreferenceChangeListener preferenceCacheListener;
 
     /** Rebuilt on every change and never mutated; binder threads read it without a lock. */
     private volatile HubBundles.State state = HubBundles.State.EMPTY;
@@ -420,6 +427,23 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
         keys = new KeyVault(context);
         address = preferences.getString("address", "");
         if (address.isEmpty()) address = keys.address();
+        popupEnabled = preferences.getBoolean("popup_enabled", true);
+        batteryAlerts = preferences.getBoolean("battery_alerts", true);
+        autoConnect = preferences.getBoolean("auto_connect", true);
+        panelProduct = preferences.getInt("panel_product", -1);
+        smartRoutingEnabled = preferences.getBoolean(BluetoothAudioWire.VENDOR_SPOOF_PREFERENCE, false)
+            && preferences.getBoolean("smart_routing", false);
+        preferenceCacheListener = (prefs, key) -> {
+            if (key == null || "popup_enabled".equals(key)) popupEnabled = prefs.getBoolean("popup_enabled", true);
+            if (key == null || "battery_alerts".equals(key)) batteryAlerts = prefs.getBoolean("battery_alerts", true);
+            if (key == null || "auto_connect".equals(key)) autoConnect = prefs.getBoolean("auto_connect", true);
+            if (key == null || "panel_product".equals(key)) panelProduct = prefs.getInt("panel_product", -1);
+            if (key == null || BluetoothAudioWire.VENDOR_SPOOF_PREFERENCE.equals(key) || "smart_routing".equals(key)) {
+                smartRoutingEnabled = prefs.getBoolean(BluetoothAudioWire.VENDOR_SPOOF_PREFERENCE, false)
+                    && prefs.getBoolean("smart_routing", false);
+            }
+        };
+        preferences.registerOnSharedPreferenceChangeListener(preferenceCacheListener);
         scan = new ScanEngine(context, this);
         widget = new WidgetDriver(context);
         notifier = new BatteryNotifier(context);
@@ -587,6 +611,10 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
         }
         receiver = null;
         capabilityReceiver = null;
+        if (preferenceCacheListener != null) {
+            preferences.unregisterOnSharedPreferenceChangeListener(preferenceCacheListener);
+            preferenceCacheListener = null;
+        }
         if (nativeAacp != null) nativeAacp.close();
         stopAudioMonitor();
         unlinkCallback();
@@ -618,8 +646,15 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
     @Override public void onResult(ScanResult result, String source) {
         if (closed) return;
         String bound = address;
-        parser.parse(result, bound, keys.get(bound, KeyVault.IRK), keys.get(bound, KeyVault.ENC), source, this);
-        publish();
+        // The keys change only through PUSH_KEYS; re-reading them from the vault for every
+        // advertisement copied two arrays and rebuilt a map each time.
+        byte[] irk = bound.isEmpty() ? null : keys.get(bound, KeyVault.IRK);
+        byte[] enc = bound.isEmpty() ? null : keys.get(bound, KeyVault.ENC);
+        // Unrelated advertisers never reach the state snapshot; only a counted or decoded
+        // advertisement invalidates it.
+        if (parser.parse(result, bound, irk, enc, source, this)) {
+            publish();
+        }
     }
 
     @Override public void proximity(Proximity status, long capturedAt, String source) {
@@ -689,7 +724,7 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
         } else {
             if (lidPreConnectAttempted || now - lastAutoPreConnectAt < 30_000L) return;
         }
-        boolean autoConnect = preferences.getBoolean("auto_connect", true);
+        boolean autoConnect = this.autoConnect;
         boolean locked = context.getSystemService(KeyguardManager.class).isKeyguardLocked();
         boolean interactive = context.getSystemService(PowerManager.class).isInteractive();
         boolean interactiveUnlocked = interactive && !locked;
@@ -777,7 +812,7 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
     }
 
     private int showLidPopup(boolean interactive, boolean locked) {
-        boolean enabled = preferences.getBoolean("popup_enabled", true);
+        boolean enabled = popupEnabled;
         PopupDriver.Foreground foreground = enabled && interactive && !locked
             ? PopupDriver.foreground(context) : PopupDriver.Foreground.UNKNOWN;
         LidPresentation presentation = LidPresentation.select(enabled, interactive, locked,
@@ -880,7 +915,7 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
         Map<Integer, Reading> r = s.readings;
         int charging = (charging(r, 4) ? 1 : 0) | (charging(r, 2) ? 2 : 0) | (charging(r, 8) ? 4 : 0);
         return new PopupDriver.Request(s.address, headsetName(s), s.control.model, s.product,
-            preview, island, s.controlAlive(), preferences.getBoolean("auto_connect", true),
+            preview, island, s.controlAlive(), autoConnect,
             level(r, 4), level(r, 2), level(r, 8), charging, target);
     }
 
@@ -910,7 +945,7 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
         main.post(() -> {
             if (closed || !bound.equals(address)) return;
             HubBundles.State s = state;
-            notifier.show(fired, headsetName(s), s.control.model, s.product, preferences.getBoolean("battery_alerts", true));
+            notifier.show(fired, headsetName(s), s.control.model, s.product, batteryAlerts);
         });
     }
 
@@ -938,10 +973,10 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
         synchronized (this) {
             if (closed) return;
             boolean bound = !address.isEmpty();
-            boolean replace = bound && preferences.getBoolean("popup_enabled", true);
+            boolean replace = bound && popupEnabled;
             Boolean open = lid.open();
             int lidState = open == null ? HubBundles.LID_UNKNOWN : open ? HubBundles.LID_OPEN : HubBundles.LID_CLOSED;
-            int model = product >= 0 ? product : preferences.getInt("panel_product", -1);
+            int model = product >= 0 ? product : panelProduct;
             int earCode = earDetection == null ? 0 : earDetection.statusCode();
             int convCode = conversation == null ? 0 : conversation.statusCode();
             String localMac = smartRouting == null ? "" : smartRouting.localBluetoothMac();
@@ -1072,9 +1107,7 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
     }
 
     private boolean isSmartRoutingEnabled() {
-        return !closed && ReloadLifecycle.isActive()
-            && preferences.getBoolean(BluetoothAudioWire.VENDOR_SPOOF_PREFERENCE, false)
-            && preferences.getBoolean("smart_routing", false);
+        return !closed && ReloadLifecycle.isActive() && smartRoutingEnabled;
     }
 
     synchronized boolean requestPanelStealthWake(String target) {

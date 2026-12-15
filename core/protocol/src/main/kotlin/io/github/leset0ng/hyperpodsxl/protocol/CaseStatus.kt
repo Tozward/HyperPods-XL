@@ -3,9 +3,6 @@
  */
 package io.github.leset0ng.hyperpodsxl.protocol
 
-import javax.crypto.Cipher
-import javax.crypto.spec.SecretKeySpec
-
 /**
  * The 07 11 message keeps coming while the lid is closed, which is how Apple devices follow the
  * case charging. Its address is a rotating static random one that the IRK cannot resolve, so the
@@ -18,19 +15,23 @@ object CaseStatusCodec {
     /** [message] starts at the 07 11 header. Returns left, right and case readings; unknown ones have no level. */
     fun decode(message: ByteArray, encryptionKey: ByteArray?): List<Battery>? {
         if (message.size != LENGTH + 2 || message.u(0) != 7 || message.u(1) != LENGTH || encryptionKey?.size != 16) return null
-        val plain = runCatching {
-            val cipher = Cipher.getInstance("AES/ECB/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(encryptionKey, "AES"))
-            cipher.doFinal(message, 3, 16)
-        }.getOrNull() ?: return null
+        val plain = runCatching { AesEcb.decrypt(encryptionKey, message, 3, 16) }.getOrNull() ?: return null
         // Another key turns these always-zero bytes into noise. A Pro 3 case also sent 04 in byte 9
         // and 01 in byte 14, on its cable or off it; what they mean is not known.
         if (ZERO.any { plain[it].toInt() != 0 }) return null
         // 0xff marks an earbud outside the case; 0x80 shows up while it is being taken out.
-        return listOf(4 to 4, 2 to 5, 8 to 3).map { (component, index) ->
-            val raw = plain.u(index)
-            val level = (raw and 0x7f).takeIf { raw != 0xff && it in 1..100 }
-            Battery(component, level, level != null && raw and 0x80 != 0, level != null)
-        }
+        val left = plain.u(4)
+        val right = plain.u(5)
+        val case = plain.u(3)
+        return listOf(
+            battery(4, left),
+            battery(2, right),
+            battery(8, case),
+        )
+    }
+
+    private fun battery(component: Int, raw: Int): Battery {
+        val level = (raw and 0x7f).takeIf { raw != 0xff && it in 1..100 }
+        return Battery(component, level, level != null && raw and 0x80 != 0, level != null)
     }
 }

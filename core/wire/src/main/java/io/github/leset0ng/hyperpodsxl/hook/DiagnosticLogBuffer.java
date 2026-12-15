@@ -7,8 +7,18 @@ import java.util.ArrayDeque;
 public final class DiagnosticLogBuffer {
     private final int maxBytes;
     private final int maxRecords;
-    private final ArrayDeque<String> records = new ArrayDeque<>();
+    private final ArrayDeque<Entry> records = new ArrayDeque<>();
     private int bytes;
+
+    private static final class Entry {
+        final String text;
+        final int bytes;
+
+        Entry(String text, int bytes) {
+            this.text = text;
+            this.bytes = bytes;
+        }
+    }
 
     public DiagnosticLogBuffer(int maxBytes, int maxRecords) {
         if (maxBytes < 2 || maxRecords < 1) throw new IllegalArgumentException("Invalid log capacity");
@@ -17,15 +27,31 @@ public final class DiagnosticLogBuffer {
     }
 
     public synchronized String add(String record) {
-        String clean = LogRedactor.limitUtf8(LogRedactor.redact(record), Math.min(8192, maxBytes - 1)) + "\n";
-        int size = clean.getBytes(StandardCharsets.UTF_8).length;
-        while (!records.isEmpty() && (bytes + size > maxBytes || records.size() >= maxRecords)) {
-            bytes -= records.removeFirst().getBytes(StandardCharsets.UTF_8).length;
-        }
-        records.addLast(clean);
-        bytes += size;
-        return clean;
+        return add(record, false);
     }
 
-    public synchronized String snapshot() { return String.join("", records); }
+    /**
+     * [alreadyClean] skips the redaction/limit pass for callers that produced the record with
+     * {@link LogRedactor} themselves, so each log line is scrubbed once.
+     */
+    public synchronized String add(String record, boolean alreadyClean) {
+        int limit = Math.min(8192, maxBytes - 1);
+        String clean = alreadyClean
+            ? record
+            : LogRedactor.limitUtf8(LogRedactor.redact(record), limit);
+        int size = clean.getBytes(StandardCharsets.UTF_8).length + 1;
+        while (!records.isEmpty() && (bytes + size > maxBytes || records.size() >= maxRecords)) {
+            bytes -= records.removeFirst().bytes;
+        }
+        String stored = clean + "\n";
+        records.addLast(new Entry(stored, size));
+        bytes += size;
+        return stored;
+    }
+
+    public synchronized String snapshot() {
+        StringBuilder out = new StringBuilder(Math.max(0, bytes));
+        for (Entry entry : records) out.append(entry.text);
+        return out.toString();
+    }
 }

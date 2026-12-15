@@ -33,4 +33,4 @@ require(glasmioSource.resolve("settings.gradle.kts").isFile) {
     "Glasmio source is missing at $glasmioSource. Run scripts/prepare-ui.py or set -Pglasmio.sourceDir to a checkout."
 }
 includeBuild(glasmioSource) { name = "Glasmio" }
-include(":app", ":core:protocol", ":core:wire", ":hook")
+include(":app", ":core:protocol", ":core:wire", ":hook", ":bench")

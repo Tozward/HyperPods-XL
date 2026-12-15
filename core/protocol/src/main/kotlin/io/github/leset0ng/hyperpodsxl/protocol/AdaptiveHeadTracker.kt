@@ -75,9 +75,23 @@ class AdaptiveHeadTracker {
         }
     }
 
-    private var neutral: Quaternion? = null
-    private var prevOrientation: Quaternion? = null
+    private var hasNeutral = false
+    private var neutralX = 0.0
+    private var neutralY = 0.0
+    private var neutralZ = 0.0
+    private var neutralW = 1.0
+    private var hasPrev = false
+    private var prevX = 0.0
+    private var prevY = 0.0
+    private var prevZ = 0.0
+    private var prevW = 1.0
     private var prevTimestampMs: Long = -1L
+    // Reusable scratch buffers; the tracker is confined to one motion lock.
+    private val scratchRaw = DoubleArray(3)
+    private val scratchHid = DoubleArray(3)
+    private val scratchDelta = DoubleArray(3)
+    private val scratchDeltaHid = DoubleArray(3)
+    private val scratchOut = DoubleArray(3)
 
     private var currentYawBias: Double = 0.0
     private var targetYawBias: Double = 0.0
@@ -96,8 +110,16 @@ class AdaptiveHeadTracker {
     val isInBleedToZero: Boolean get() = inBtz
 
     fun reset(initialOrientation: Quaternion? = null) {
-        neutral = initialOrientation?.normalized()
-        prevOrientation = neutral
+        if (initialOrientation == null) {
+            hasNeutral = false
+            hasPrev = false
+        } else {
+            val q = initialOrientation.normalized()
+            hasNeutral = true
+            neutralX = q.x; neutralY = q.y; neutralZ = q.z; neutralW = q.w
+            hasPrev = true
+            prevX = q.x; prevY = q.y; prevZ = q.z; prevW = q.w
+        }
         prevTimestampMs = -1L
         currentYawBias = 0.0
         targetYawBias = 0.0
@@ -129,23 +151,97 @@ class AdaptiveHeadTracker {
         calMatrix: List<Double>,
         timestampMs: Long,
     ): List<Double> {
-        val normQ = orientation.normalized()
-        val ref = neutral ?: normQ.also { neutral = it }
+        val out = DoubleArray(3)
+        updateInto(orientation, calMatrix, timestampMs, out)
+        return listOf(out[0], out[1], out[2])
+    }
+
+    /**
+     * Allocation-light [update] for the per-frame host path. [out] receives the
+     * Dolby head-to-stage rotation vector.
+     */
+    fun update(
+        orientation: Quaternion,
+        calMatrix: List<Double>,
+        timestampMs: Long,
+        out: DoubleArray,
+    ) {
+        updateInto(orientation, calMatrix, timestampMs, out)
+    }
+
+    private fun updateInto(
+        orientation: Quaternion,
+        calMatrix: List<Double>,
+        timestampMs: Long,
+        out: DoubleArray,
+    ) {
+        // Normalize the incoming sample once.
+        val ox = orientation.x; val oy = orientation.y; val oz = orientation.z; val ow = orientation.w
+        val norm = sqrt(ox * ox + oy * oy + oz * oz + ow * ow)
+        require(norm.isFinite() && norm > 1e-8)
+        val qx = ox / norm; val qy = oy / norm; val qz = oz / norm; val qw = ow / norm
+        require(calMatrix.size == 9 && calMatrix.all { it.isFinite() })
+
+        if (!hasNeutral) {
+            hasNeutral = true
+            neutralX = qx; neutralY = qy; neutralZ = qz; neutralW = qw
+        }
 
         val dt = computeDtSeconds(timestampMs)
-        val rawVector = (ref.inverse() * normQ).rotationVector()
-        val rawHid = MotionCalibration.apply(calMatrix, rawVector)
-        val rawYaw = rawHid[2]
+        // rawVector = (ref.inverse() * normQ).rotationVector()
+        val rx = neutralX; val ry = neutralY; val rz = neutralZ; val rw = neutralW
+        val dx = rw * qx - rx * qw - ry * qz + rz * qy
+        val dy = rw * qy + rx * qz - ry * qw - rz * qx
+        val dz = rw * qz - rx * qy + ry * qx - rz * qw
+        val dw = rw * qw + rx * qx + ry * qy + rz * qz
+        rotationVectorInto(dx, dy, dz, dw, scratchRaw)
+        applyUnchecked(calMatrix, scratchRaw, scratchHid)
+        val rawYaw = scratchHid[2]
 
-        val (angularSpeed, yawRate) = computeRates(normQ, calMatrix, dt)
-        prevOrientation = normQ
+        // computeRates
+        var angularSpeed = 0.0
+        var yawRate = 0.0
+        if (hasPrev && dt > 0.0) {
+            val px = prevX; val py = prevY; val pz = prevZ; val pw = prevW
+            val ex = pw * qx - px * qw - py * qz + pz * qy
+            val ey = pw * qy + px * qz - py * qw - pz * qx
+            val ez = pw * qz - px * qy + py * qx - pz * qw
+            val ew = pw * qw + px * qx + py * qy + pz * qz
+            rotationVectorInto(ex, ey, ez, ew, scratchDelta)
+            angularSpeed = sqrt(
+                scratchDelta[0] * scratchDelta[0] +
+                    scratchDelta[1] * scratchDelta[1] +
+                    scratchDelta[2] * scratchDelta[2]
+            ) / dt
+            applyUnchecked(calMatrix, scratchDelta, scratchDeltaHid)
+            yawRate = kotlin.math.abs(scratchDeltaHid[2]) / dt
+        }
+        hasPrev = true
+        prevX = qx; prevY = qy; prevZ = qz; prevW = qw
 
         if (dt > 0.0) {
             updateBtzAndPerceptualFilter(rawYaw, angularSpeed, yawRate, dt)
         }
 
-        val correctedHid = applyYawBias(rawHid, currentYawBias)
-        return MotionCalibration.toHeadToStage(correctedHid)
+        val correctedYaw = normalizeAngle(scratchHid[2] - currentYawBias)
+        MotionCalibration.toHeadToStageInto(scratchHid[0], scratchHid[1], correctedYaw, scratchOut)
+        out[0] = scratchOut[0]; out[1] = scratchOut[1]; out[2] = scratchOut[2]
+    }
+
+    private fun rotationVectorInto(x: Double, y: Double, z: Double, w: Double, out: DoubleArray) {
+        var nx = x; var ny = y; var nz = z; var nw = w
+        if (nw < 0) { nx = -nx; ny = -ny; nz = -nz; nw = -nw }
+        val n = sqrt(nx * nx + ny * ny + nz * nz)
+        if (n < 1e-8) { out[0] = 0.0; out[1] = 0.0; out[2] = 0.0; return }
+        val a = 2 * atan2(n, nw) / n
+        out[0] = nx * a; out[1] = ny * a; out[2] = nz * a
+    }
+
+    private fun applyUnchecked(m: List<Double>, v: DoubleArray, out: DoubleArray) {
+        val x = v[0]; val y = v[1]; val z = v[2]
+        out[0] = m[0] * x + m[1] * y + m[2] * z
+        out[1] = m[3] * x + m[4] * y + m[5] * z
+        out[2] = m[6] * x + m[7] * y + m[8] * z
     }
 
     private fun computeDtSeconds(timestampMs: Long): Double {
@@ -153,20 +249,6 @@ class AdaptiveHeadTracker {
         prevTimestampMs = timestampMs
         if (prev < 0L || timestampMs <= prev) return 0.0
         return ((timestampMs - prev) / 1000.0).coerceIn(0.001, 0.25)
-    }
-
-    private fun computeRates(
-        curr: Quaternion,
-        calMatrix: List<Double>,
-        dt: Double,
-    ): Pair<Double, Double> {
-        val prev = prevOrientation ?: return 0.0 to 0.0
-        if (dt <= 0.0) return 0.0 to 0.0
-        val dqVec = (prev.inverse() * curr).rotationVector()
-        val totalSpeed = MotionCalibration.norm(dqVec) / dt
-        val hidDelta = MotionCalibration.apply(calMatrix, dqVec)
-        val yawRate = abs(hidDelta[2]) / dt
-        return totalSpeed to yawRate
     }
 
     private fun updateBtzAndPerceptualFilter(

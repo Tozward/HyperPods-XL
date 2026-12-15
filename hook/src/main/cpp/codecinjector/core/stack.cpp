@@ -94,6 +94,8 @@ bool set_user_config(void* state, const uint8_t* address, const void* config, bo
 }
 
 bool logs_left(unsigned int* counter) {
+    // Read first: once the limit is reached, no further atomic RMW is needed.
+    if (__atomic_load_n(counter, __ATOMIC_RELAXED) >= 32U) return false;
     return __atomic_fetch_add(counter, 1U, __ATOMIC_RELAXED) < 32U;
 }
 
@@ -193,13 +195,15 @@ bool system_timestamp(const uint8_t* codec, const uint8_t* data, uint32_t* times
 VendorDispatch dispatch({system_index, system_valid, system_init_capability,
                          system_encoder, system_header, system_timestamp});
 int32_t route_index(const uint8_t* codec) {
-    int32_t result = dispatch.source_index(codec);
-    if (codec_for_info(codec) && logs_left(&vendor_logs)) info("vendor_source_index", result, 0);
+    const CodecPlugin* plugin = codec_for_info(codec);
+    int32_t result = dispatch.source_index(plugin, codec);
+    if (plugin && logs_left(&vendor_logs)) info("vendor_source_index", result, 0);
     return result;
 }
 bool route_valid(const uint8_t* codec) {
-    bool result = dispatch.source_valid(codec);
-    if (codec_for_info(codec) && logs_left(&vendor_logs)) info("vendor_valid", result, codec[9]);
+    const CodecPlugin* plugin = codec_for_info(codec);
+    bool result = dispatch.source_valid(plugin, codec);
+    if (plugin && logs_left(&vendor_logs)) info("vendor_valid", result, codec[9]);
     return result;
 }
 bool route_init_capability(int32_t index, void* capability) {
@@ -208,15 +212,16 @@ bool route_init_capability(int32_t index, void* capability) {
     return result;
 }
 const EncoderInterface* route_encoder(const uint8_t* codec) {
-    const EncoderInterface* result = dispatch.encoder(codec);
-    if (codec_for_info(codec) && logs_left(&vendor_logs)) info("vendor_encoder_interface", result != nullptr, 0);
+    const CodecPlugin* plugin = codec_for_info(codec);
+    const EncoderInterface* result = dispatch.encoder(plugin, codec);
+    if (plugin && logs_left(&vendor_logs)) info("vendor_encoder_interface", result != nullptr, 0);
     return result;
 }
 bool route_header(const uint8_t* codec, BtHdr* packet, uint16_t frames) {
-    return dispatch.build_header(codec, packet, frames);
+    return dispatch.build_header(codec_for_info(codec), codec, packet, frames);
 }
 bool route_timestamp(const uint8_t* codec, const uint8_t* data, uint32_t* timestamp) {
-    return dispatch.packet_timestamp(codec, data, timestamp);
+    return dispatch.packet_timestamp(codec_for_info(codec), codec, data, timestamp);
 }
 
 bool observe_init(void* codecs) {

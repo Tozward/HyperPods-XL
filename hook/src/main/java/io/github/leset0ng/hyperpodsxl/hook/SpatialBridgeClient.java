@@ -47,6 +47,13 @@ final class SpatialBridgeClient {
     private volatile Listener listener;
     private volatile PlaybackListener playbackListener;
     private volatile boolean closed;
+    private final java.util.concurrent.ExecutorService io = java.util.concurrent.Executors.newSingleThreadExecutor(task -> {
+        Thread thread = new Thread(task, "hyperpods-playback-sync");
+        thread.setDaemon(true);
+        return thread;
+    });
+    private final java.util.concurrent.atomic.AtomicBoolean playbackSyncRunning =
+        new java.util.concurrent.atomic.AtomicBoolean();
     private IBinder remote;
     private IBinder.DeathRecipient deathRecipient;
 
@@ -114,19 +121,29 @@ final class SpatialBridgeClient {
 
     void syncPlaybackState() {
         if (closed || !ReloadLifecycle.isActive()) return;
-        new Thread(() -> {
-            if (closed || !ReloadLifecycle.isActive()) return;
-            Bundle reply = request(SpatialWire.PLAYBACK_QUERY, "", Bundle.EMPTY);
-            if (closed || !ReloadLifecycle.isActive() || !reply.getBoolean("ok", false)) return;
-            PlaybackListener playback = playbackListener;
-            if (playback != null) {
-                boolean active = reply.getBoolean(BluetoothAudioWire.EXTRA_PLAYBACK_ACTIVE, false);
-                int score = reply.getInt(
-                    BluetoothAudioWire.EXTRA_PLAYBACK_SCORE,
-                    active ? BluetoothAudioWire.SCORE_MEDIA : BluetoothAudioWire.SCORE_IDLE);
-                callbackHandler.post(() -> playback.onPlaybackChanged(active, score));
-            }
-        }, "hyperpods-playback-sync").start();
+        // One query at a time; a burst of triggers collapses instead of spawning a thread each.
+        if (!playbackSyncRunning.compareAndSet(false, true)) return;
+        try {
+            io.execute(() -> {
+                try {
+                    if (closed || !ReloadLifecycle.isActive()) return;
+                    Bundle reply = request(SpatialWire.PLAYBACK_QUERY, "", Bundle.EMPTY);
+                    if (closed || !ReloadLifecycle.isActive() || !reply.getBoolean("ok", false)) return;
+                    PlaybackListener playback = playbackListener;
+                    if (playback != null) {
+                        boolean active = reply.getBoolean(BluetoothAudioWire.EXTRA_PLAYBACK_ACTIVE, false);
+                        int score = reply.getInt(
+                            BluetoothAudioWire.EXTRA_PLAYBACK_SCORE,
+                            active ? BluetoothAudioWire.SCORE_MEDIA : BluetoothAudioWire.SCORE_IDLE);
+                        callbackHandler.post(() -> playback.onPlaybackChanged(active, score));
+                    }
+                } finally {
+                    playbackSyncRunning.set(false);
+                }
+            });
+        } catch (java.util.concurrent.RejectedExecutionException ignored) {
+            playbackSyncRunning.set(false);
+        }
     }
 
     Bundle query(String address) {
@@ -143,12 +160,45 @@ final class SpatialBridgeClient {
         return request(SpatialWire.START, address, new Bundle());
     }
 
-    Bundle sendPose(String address, long captured, long sequence, float[] vector) {
-        Bundle extra = new Bundle();
-        extra.putLong("captured", captured);
-        extra.putLong("sequence", sequence);
-        extra.putFloatArray("vector", vector);
-        return request(SpatialWire.POSE, address, extra);
+    /** Returns whether the host accepted the pose; the fast path avoids Bundles entirely. */
+    boolean sendPose(String address, long captured, long sequence, float[] vector) {
+        if (closed || !ReloadLifecycle.isActive()) return false;
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            DiagnosticLog.w(TAG, "Blocked SpatialBridgeClient IPC on main thread for op=POSE", null);
+            return false;
+        }
+        synchronized (lock) {
+            for (int attempt = 0; attempt < 2; attempt++) {
+                IBinder binder = bindLocked();
+                if (binder == null) return false;
+                Parcel input = Parcel.obtain();
+                Parcel output = Parcel.obtain();
+                try {
+                    input.writeInterfaceToken(SpatialWire.DESCRIPTOR);
+                    input.writeString(address == null ? "" : address);
+                    input.writeStrongBinder(clientToken);
+                    input.writeLong(captured);
+                    input.writeLong(sequence);
+                    input.writeFloat(vector[0]);
+                    input.writeFloat(vector[1]);
+                    input.writeFloat(vector[2]);
+                    if (!binder.transact(SpatialWire.POSE_FAST, input, output, 0)) {
+                        clearRemoteLocked(binder);
+                        return false;
+                    }
+                    output.readException();
+                    return output.readBoolean();
+                } catch (RemoteException | RuntimeException error) {
+                    clearRemoteLocked(binder);
+                    if (attempt == 0) continue;
+                    return false;
+                } finally {
+                    input.recycle();
+                    output.recycle();
+                }
+            }
+            return false;
+        }
     }
 
     Bundle stopTracking(String address) {
@@ -224,7 +274,8 @@ final class SpatialBridgeClient {
                 Parcel output = Parcel.obtain();
                 try {
                     input.writeInterfaceToken(SpatialWire.DESCRIPTOR);
-                    Bundle payload = extra == null ? new Bundle() : new Bundle(extra);
+                    // Callers always hand over a fresh Bundle they do not read back.
+                    Bundle payload = extra == null || extra == Bundle.EMPTY ? new Bundle() : extra;
                     payload.putString("address", address == null ? "" : address);
                     payload.putBinder("client", clientToken);
                     input.writeBundle(payload);
@@ -346,6 +397,7 @@ final class SpatialBridgeClient {
         } catch (RuntimeException ignored) {}
         clearRemote();
         callbackThread.quitSafely();
+        io.shutdownNow();
     }
 
     private static Bundle failed(String status) {

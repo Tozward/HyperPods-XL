@@ -26,9 +26,19 @@ object SmartRoutingCodec {
     const val HIJACK_ANSWER_AMBIGUOUS = 2
     const val HIJACK_ANSWER_LOWER_PRIORITY = 3
 
-    private val MAC_REGEX = Regex("([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}")
-
-    fun isValidMac(mac: String): Boolean = mac.length == 17 && MAC_REGEX.matches(mac)
+    fun isValidMac(mac: String): Boolean {
+        if (mac.length != 17) return false
+        // Hand-written check avoids the regex engine on every scan and policy call.
+        for (i in 0 until 17) {
+            val c = mac[i]
+            if (i % 3 == 2) {
+                if (c != ':') return false
+            } else if (!(c in '0'..'9' || c in 'a'..'f' || c in 'A'..'F')) {
+                return false
+            }
+        }
+        return true
+    }
 
     fun ownsConnection(owns: Boolean): ByteArray =
         Aacp.control(OWNS_CONNECTION_ID, listOf(if (owns) 1 else 0))
@@ -217,8 +227,20 @@ object SmartRoutingCodec {
         }
     }
 
-    private fun reversedMacBytes(mac: String): ByteArray =
-        mac.split(":").map { it.toInt(16).toByte() }.toByteArray().reversedArray()
+    private fun reversedMacBytes(mac: String): ByteArray {
+        val out = ByteArray(6)
+        for (i in 0 until 6) {
+            val base = i * 3
+            out[5 - i] = ((hexDigit(mac[base]) shl 4) or hexDigit(mac[base + 1])).toByte()
+        }
+        return out
+    }
+
+    private fun hexDigit(c: Char): Int = when (c) {
+        in '0'..'9' -> c - '0'
+        in 'a'..'f' -> c - 'a' + 10
+        else -> c - 'A' + 10
+    }
 
     private fun sanitizedName(name: String): String {
         val trimmed = name.trim().ifEmpty { "Android" }

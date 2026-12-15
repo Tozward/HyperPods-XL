@@ -60,6 +60,8 @@ final class ConversationAudioHost {
     private String address = "";
     private String status;
     private Runnable watchdog;
+    /** Set by the AudioManager callbacks; the 250ms scan skips the reflection walk when clean. */
+    private volatile boolean playbackConfigsDirty;
 
     static ConversationAudioHost current() { return installed; }
 
@@ -286,6 +288,7 @@ final class ConversationAudioHost {
                 lastCaptured = captured;
                 lastHeartbeat = now;
             }
+            playbackConfigsDirty = true;
             scan(generation);
             return result(active(), status);
         }
@@ -297,6 +300,8 @@ final class ConversationAudioHost {
             }
             targetGain = clampGain(request.getFloat("gain", targetGain));
             rampMs = clampRamp(request.getLong("rampMs", rampMs), ATTACK_MS);
+            // A gain update must reconcile immediately, not wait for the periodic safety scan.
+            playbackConfigsDirty = true;
             scan(generation);
             return result(active(), status);
         }
@@ -330,6 +335,7 @@ final class ConversationAudioHost {
         });
         try {
             token.linkToDeath(death, 0);
+            playbackConfigsDirty = false;
             reconcile(candidates);
             if (submittedCount() == 0) throw new IllegalStateException(HookStrings.get(context, R.string.hook_no_envelope_tracks));
         } catch (Exception | LinkageError error) {
@@ -348,6 +354,8 @@ final class ConversationAudioHost {
         return result(true, status);
     }
 
+    private long lastFullScan;
+
     private void scan(long expectedGeneration) {
         if (!active() || expectedGeneration != generation) return;
         long now = SystemClock.elapsedRealtime();
@@ -358,6 +366,13 @@ final class ConversationAudioHost {
                 stop(HookStrings.get(context, R.string.hook_session_timeout_restore));
                 return;
             }
+            // The playback callback marks the list dirty. Between changes, a full reflection
+            // walk every second is enough to notice a route loss; the 250ms tick only re-checks
+            // the cheap invariants above unless something actually changed.
+            boolean dirty = playbackConfigsDirty || now - lastFullScan >= 1_000L;
+            if (!dirty) return;
+            playbackConfigsDirty = false;
+            lastFullScan = now;
             List<Candidate> current = candidates(address);
             if (current.isEmpty()) {
                 stop(HookStrings.get(context, R.string.hook_route_lost_restore));

@@ -27,6 +27,12 @@ public:
     const EncoderInterface* encoder(const uint8_t* codec) const;
     bool build_header(const uint8_t* codec, BtHdr* packet, uint16_t frames) const;
     bool packet_timestamp(const uint8_t* codec, const uint8_t* data, uint32_t* timestamp) const;
+    // Overloads for callers that already resolved the owning plugin.
+    int32_t source_index(const CodecPlugin* plugin, const uint8_t* codec) const;
+    bool source_valid(const CodecPlugin* plugin, const uint8_t* codec) const;
+    const EncoderInterface* encoder(const CodecPlugin* plugin, const uint8_t* codec) const;
+    bool build_header(const CodecPlugin* plugin, const uint8_t* codec, BtHdr* packet, uint16_t frames) const;
+    bool packet_timestamp(const CodecPlugin* plugin, const uint8_t* codec, const uint8_t* data, uint32_t* timestamp) const;
 
 private:
     SystemVendorDispatch system_;

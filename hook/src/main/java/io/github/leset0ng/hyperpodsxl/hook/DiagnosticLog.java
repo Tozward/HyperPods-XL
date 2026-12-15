@@ -21,6 +21,7 @@ public final class DiagnosticLog {
     public static final String PERMISSION = "io.github.leset0ng.hyperpodsxl.permission.DIAGNOSTICS";
     public static final int MAX_BYTES = 64 * 1024;
     private static final DiagnosticLogBuffer BUFFER = new DiagnosticLogBuffer(MAX_BYTES, 1000);
+    private static final int PID = Process.myPid();
     private static volatile Consumer<String> sink;
     private static boolean installed;
 
@@ -35,9 +36,11 @@ public final class DiagnosticLog {
 
     public static void write(int priority, String tag, String text, Throwable error) {
         String detail = text + (error == null ? "" : "\n" + Log.getStackTraceString(error));
+        // Redact and bound once; the buffer trusts records prepared here instead of repeating it.
         String clean = LogRedactor.limitUtf8(LogRedactor.redact(detail), 7500);
-        String record = BUFFER.add(Instant.now() + " " + priority + " [" + Process.myPid() + ":"
-                + Process.myTid() + "] " + tag + ": " + clean);
+        // The record is already redacted and bounded; the buffer must not repeat that work.
+        String record = BUFFER.add(Instant.now() + " " + priority + " [" + PID + ":"
+                + Process.myTid() + "] " + tag + ": " + clean, true);
         Log.println(priority, tag, clean);
         Consumer<String> current = sink;
         if (current != null) {

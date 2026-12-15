@@ -25,18 +25,26 @@ final class AdvertisementParser {
     /** Case status messages heard, and those the bound headset's key decrypted. */
     int caseMessages, caseDecoded;
 
-    void parse(ScanResult result, String address, byte[] irk, byte[] enc, String source, Sink sink) {
+    /** Returns whether any reported counter or sink output changed. */
+    boolean parse(ScanResult result, String address, byte[] irk, byte[] enc, String source, Sink sink) {
         ScanRecord record = result.getScanRecord();
-        if (record == null || address.isEmpty()) return;
-        String from = result.getDevice().getAddress();
-        boolean bound = address.equalsIgnoreCase(from) || (irk != null && ProximityCodec.INSTANCE.matchesIdentity(from, irk));
-        if (bound) matches++;
+        if (record == null || address.isEmpty()) return false;
+        // Check the manufacturer data before the IRK resolution: non-Apple advertisers are
+        // the common case and must not pay for an AES hash on every scan result.
         byte[] data = record.getManufacturerSpecificData(0x004c);
-        if (data == null) return;
+        if (data == null) return false;
+        boolean changed = false;
+        String from = result.getDevice().getAddress();
+        boolean bound = address.equalsIgnoreCase(from);
+        if (!bound && irk != null) {
+            bound = ProximityCodec.INSTANCE.matchesIdentity(from, irk);
+        }
+        if (bound) { matches++; changed = true; }
         broadcasts++;
+        changed = true;
         List<byte[]> messages = AppleAdvertisement.INSTANCE.proximityMessages(data);
         candidates += messages.size();
-        List<byte[]> proximity = new ArrayList<>();
+        List<byte[]> proximity = null;
         for (byte[] message : messages) {
             if (message[1] == CaseStatusCodec.LENGTH) {
                 caseMessages++;
@@ -46,9 +54,12 @@ final class AdvertisementParser {
                 List<Battery> known = new ArrayList<>();
                 for (Battery value : values) if (value.getLevel() != null) known.add(value);
                 sink.caseStatus(known, source);
-            } else proximity.add(message);
+            } else {
+                if (proximity == null) proximity = new ArrayList<>(messages.size());
+                proximity.add(message);
+            }
         }
-        if (!bound) return;
+        if (!bound || proximity == null) return changed;
         long capturedAt = result.getTimestampNanos() / 1_000_000;
         for (byte[] message : proximity) {
             Proximity status = ProximityCodec.INSTANCE.decode(message, enc);
@@ -56,5 +67,6 @@ final class AdvertisementParser {
             trusted++;
             sink.proximity(status, capturedAt, source);
         }
+        return true;
     }
 }

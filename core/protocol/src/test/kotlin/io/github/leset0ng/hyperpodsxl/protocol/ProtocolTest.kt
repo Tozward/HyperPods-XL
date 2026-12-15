@@ -43,6 +43,16 @@ class ProtocolTest {
         assertContentEquals(mode, stream.snapshot().single())
     }
 
+    @Test fun motionFramesStayOutOfTheReplaySnapshot() {
+        val stream = AacpReports()
+        val blob = ByteArray(58).also { p -> p[0] = 1; p[9] = 3; p[20] = 100 }
+        val nested = byteArrayOf(8, 16) + byteArrayOf(0x1a, blob.size.toByte()) + blob
+        val body = byteArrayOf(0x3a, nested.size.toByte()) + nested
+        val motion = Aacp.header + byteArrayOf(0x17, 0, 0, 0, 16, 0, body.size.toByte(), 0) + body
+        val mode = Aacp.control(0x0d, listOf(2))
+        assertEquals(2, stream.feed(motion + mode).size)
+        assertContentEquals(mode, stream.snapshot().single())
+    }
     @Test fun nativeSnapshotReplaysLatestStateAndOmitsTransientReports() {
         val stream = AacpReports()
         val mode = Aacp.control(0x0d, listOf(4))
@@ -101,6 +111,20 @@ class ProtocolTest {
         assertEquals(1, decoded.audioState)
         assertTrue(decoded.remoteAudioActive)
         assertEquals("", decoded.lastConnectSuffix)
+    }
+    @Test fun rpaIdentityMatchesTheResolvableHash() {
+        val irk = ByteArray(16) { (it * 11 + 7).toByte() }
+        // Mirror the reference derivation exactly: rpa = reverse(addr), block = rpa[3..6],
+        // cipher input = reverse(block), hash = reverse(ciphertext)[0..2].
+        val a0 = 0x43; val a1 = 0x22; val a2 = 0x11
+        val rpa = byteArrayOf(0, 0, 0, a2.toByte(), a1.toByte(), a0.toByte())
+        val block = ByteArray(16).also { rpa.copyInto(it, 0, 3, 6) }
+        val cipher = javax.crypto.Cipher.getInstance("AES/ECB/NoPadding")
+        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, javax.crypto.spec.SecretKeySpec(irk.reversedArray(), "AES"))
+        val hash = cipher.doFinal(block.reversedArray()).reversedArray().copyOf(3)
+        val address = "%02X:%02X:%02X:%02X:%02X:%02X".format(a0, a1, a2, hash[2], hash[1], hash[0])
+        assertTrue(ProximityCodec.matchesIdentity(address, irk))
+        assertFalse(ProximityCodec.matchesIdentity(address, ByteArray(16) { 9 }))
     }
     @Test fun malformedAddressesAndKeysNeverCrashScanning() {
         assertFalse(ProximityCodec.matchesIdentity("invalid",ByteArray(16)))

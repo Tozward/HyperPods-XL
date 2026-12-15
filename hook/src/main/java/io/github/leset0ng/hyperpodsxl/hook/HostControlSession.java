@@ -393,6 +393,13 @@ final class HostControlSession {
 
     void onNativePacket(long session, String targetAddress, byte[] packet) {
         if (closed || packet == null || !matchesBound(targetAddress)) return;
+        // High-rate 0x17 motion frames bypass the ioHandler queue: the only consumer is
+        // the thread-safe spatial tracker, and a queued hop adds latency at 50-100 Hz.
+        if (nativeAttached && nativeSession == session
+                && packet.length > 4 && (packet[4] & 0xff) == 0x17) {
+            listener.onRawPacket(session, targetAddress, packet);
+            return;
+        }
         ioHandler.post(() -> {
             if (closed || !matchesBound(targetAddress)) return;
             if (!nativeAttached || nativeSession != session) {

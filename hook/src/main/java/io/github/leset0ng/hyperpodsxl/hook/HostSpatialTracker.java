@@ -22,6 +22,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Host-resident Spatial Audio & Head Tracking coordinator inside {@code com.xiaomi.bluetooth}.
@@ -69,6 +71,12 @@ final class HostSpatialTracker {
     private final Map<Integer, MotionCodec.SensorService> services = new ConcurrentHashMap<>();
     private final AtomicReference<PoseSample> pendingPose = new AtomicReference<>();
     private final AtomicLong poseSequence = new AtomicLong();
+    private final java.util.concurrent.atomic.AtomicBoolean poseScheduled =
+        new java.util.concurrent.atomic.AtomicBoolean();
+    // Reusable per-packet scratch, only touched while holding motionLock.
+    private final List<MotionCodec.SensorService> discoveredServices = new ArrayList<>(2);
+    private final double[] poseVector = new double[3];
+    private final float[] poseArray = new float[3];
 
     private volatile boolean closed;
     private volatile boolean active;
@@ -103,6 +111,7 @@ final class HostSpatialTracker {
     private int requestSequence;
     private volatile int profileService = -1;
     private volatile int poses;
+    private final Object motionSignal = new Object();
     private boolean ownershipTouched;
     private Integer ownershipBefore;
     private boolean resumeTrackingAfterReadback;
@@ -292,17 +301,20 @@ final class HostSpatialTracker {
      */
     void onRawPacket(byte[] packet) {
         if (closed || !active || packet == null || packet.length < 6 || (packet[4] & 0xff) != 0x17) return;
-        List<MotionCodec.SensorService> descriptors = MotionCodec.INSTANCE.services(packet);
-        for (MotionCodec.SensorService s : descriptors) {
-            services.put(s.getId(), s);
-        }
-        Event.Motion motion = MotionCodec.INSTANCE.decode(packet, profileService);
-        if (motion == null) return;
-
         long now = SystemClock.elapsedRealtime();
         PoseSample nextPose = null;
         synchronized (motionLock) {
             if (!active) return;
+            // One protobuf pass yields both descriptors and the pose.
+            Event.Motion motion = MotionCodec.INSTANCE.inspect(packet, profileService, discoveredServices);
+            if (!discoveredServices.isEmpty()) {
+                for (int i = 0; i < discoveredServices.size(); i++) {
+                    MotionCodec.SensorService s = discoveredServices.get(i);
+                    services.put(s.getId(), s);
+                }
+                discoveredServices.clear();
+            }
+            if (motion == null) return;
             poses++;
             latest = motion.getOrientation();
             latestAt = now;
@@ -316,35 +328,35 @@ final class HostSpatialTracker {
 
             List<Double> calMatrix = matrix;
             if (forwarding && calMatrix != null) {
-                List<Double> headToStage = headTracker.update(motion.getOrientation(), calMatrix, now);
-                nextPose = new PoseSample(
-                    now,
-                    session,
-                    headToStage.get(0).floatValue(),
-                    headToStage.get(1).floatValue(),
-                    headToStage.get(2).floatValue()
-                );
+                headTracker.update(motion.getOrientation(), calMatrix, now, poseVector);
+                nextPose = new PoseSample(now, session,
+                    (float) poseVector[0], (float) poseVector[1], (float) poseVector[2]);
             }
         }
+        synchronized (motionSignal) { motionSignal.notifyAll(); }
         if (nextPose != null) {
             pendingPose.set(nextPose);
-            poseHandler.post(this::sendLatestPose);
+            if (poseScheduled.compareAndSet(false, true) && !poseHandler.post(this::sendLatestPose)) {
+                poseScheduled.set(false);
+            }
         }
     }
 
     private void sendLatestPose() {
+        poseScheduled.set(false);
         PoseSample sample = pendingPose.getAndSet(null);
         if (sample == null || closed || !forwarding || sample.generation() != session) return;
         if (SystemClock.elapsedRealtime() - sample.captured() > 250L) return;
         String addr = bridge.boundAddress();
         if (addr.isEmpty() || spatialClient == null) return;
-        Bundle reply = spatialClient.sendPose(
+        poseArray[0] = sample.x(); poseArray[1] = sample.y(); poseArray[2] = sample.z();
+        boolean accepted = spatialClient.sendPose(
             addr,
             sample.captured(),
             poseSequence.incrementAndGet(),
-            new float[]{sample.x(), sample.y(), sample.z()}
+            poseArray
         );
-        if (!reply.getBoolean("ok", false) && forwarding && sample.generation() == session) {
+        if (!accepted && forwarding && sample.generation() == session) {
             handler.post(() -> {
                 if (forwarding && sample.generation() == session) {
                     stopMotion("Tracking interrupted");
@@ -563,19 +575,20 @@ final class HostSpatialTracker {
             for (byte[] setup : MotionCodec.INSTANCE.rtBuddySetup()) {
                 if (closed || !active || session != gen || operation != opGen) return false;
                 bridge.writeAacp(setup);
-                Thread.sleep(150L);
+                pauseMotion(150L);
             }
-            Thread.sleep(800L);
+            // Give the stack time to drain the setup writes before asking for descriptors.
+            pauseMotion(800L);
             if (!bridge.writeAacp(MotionCodec.INSTANCE.descriptorRequest(++requestSequence))) return false;
-            Thread.sleep(1500L);
+            pauseMotion(1500L);
 
             Integer owns = bridge.controlValue(6);
             ownershipBefore = (owns != null && (owns == 0 || owns == 1)) ? owns : null;
             if ((ownershipBefore == null || ownershipBefore != 1) && (Integer.valueOf(0).equals(ownershipBefore) || !bridge.usesNativeSocket())) {
                 ownershipTouched = bridge.writeAacp(Aacp.INSTANCE.control(6, Collections.singletonList(1)));
-                Thread.sleep(1000L);
+                pauseMotion(1000L);
                 bridge.writeAacp(MotionCodec.INSTANCE.descriptorRequest(++requestSequence));
-                Thread.sleep(1200L);
+                pauseMotion(1200L);
             }
 
             List<Integer> discovered = new ArrayList<>();
@@ -592,19 +605,44 @@ final class HostSpatialTracker {
                 if (!bridge.writeAacp(MotionCodec.INSTANCE.subscription(candidate, 20000, ++requestSequence))) {
                     return false;
                 }
-                long waitStart = SystemClock.elapsedRealtime();
-                while (!closed && active && session == gen && operation == opGen
-                        && poses == 0 && SystemClock.elapsedRealtime() - waitStart < 3500L) {
-                    Thread.sleep(100L);
-                }
-                if (poses > 0) break;
+                if (awaitPose(3500L)) break;
                 bridge.writeAacp(MotionCodec.INSTANCE.subscription(candidate, 0, ++requestSequence));
             }
             return !closed && active && session == gen && operation == opGen && poses > 0 && latest != null;
-        } catch (InterruptedException error) {
-            Thread.currentThread().interrupt();
+        } catch (RuntimeException error) {
+            DiagnosticLog.w(TAG, "Motion preparation failed", error);
             return false;
         }
+    }
+
+    /** Waits out [timeoutMs] while remaining interruptible by cancellation. */
+    private void pauseMotion(long timeoutMs) {
+        long deadline = SystemClock.elapsedRealtime() + timeoutMs;
+        synchronized (motionSignal) {
+            while (!closed && active) {
+                long remaining = deadline - SystemClock.elapsedRealtime();
+                if (remaining <= 0L) return;
+                try { motionSignal.wait(remaining); }
+                catch (InterruptedException error) { Thread.currentThread().interrupt(); return; }
+            }
+        }
+    }
+
+    /**
+     * Waits until a pose arrives, the setup is cancelled, or [timeoutMs] elapses.
+     * Returns true when a pose is now available.
+     */
+    private boolean awaitPose(long timeoutMs) {
+        long deadline = SystemClock.elapsedRealtime() + timeoutMs;
+        synchronized (motionSignal) {
+            while (!closed && active && poses == 0) {
+                long remaining = deadline - SystemClock.elapsedRealtime();
+                if (remaining <= 0L) break;
+                try { motionSignal.wait(Math.min(remaining, 250L)); }
+                catch (InterruptedException error) { Thread.currentThread().interrupt(); return false; }
+            }
+        }
+        return poses > 0;
     }
 
     private void scheduleWatchdog() {
@@ -667,11 +705,16 @@ final class HostSpatialTracker {
         }
     }
 
+    private String calibrationKey = "";
+
     private void loadCalibration() {
         if (calibrationMode) return;
         String addr = bridge.boundAddress();
         String model = bridge.currentModel();
         String fw = bridge.currentFirmware();
+        String key = addr + "|" + model + "|" + fw + "|" + activeSide;
+        if (key.equals(calibrationKey)) return;
+        calibrationKey = key;
         List<Double> fallback = MotionCalibration.Companion.defaultMatrix(model, activeSide);
         if (addr.isEmpty() || model.isEmpty() || fw.isEmpty()) {
             if (!customCalibrated) matrix = fallback;
@@ -713,6 +756,7 @@ final class HostSpatialTracker {
     }
 
     private void persistCalibration(List<Double> values) {
+        calibrationKey = "";
         String addr = bridge.boundAddress();
         String model = bridge.currentModel();
         String fw = bridge.currentFirmware();
