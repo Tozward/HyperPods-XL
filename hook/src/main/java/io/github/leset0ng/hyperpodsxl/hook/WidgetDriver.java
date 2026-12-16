@@ -40,6 +40,8 @@ final class WidgetDriver {
     private Boolean headsetShown;
     private int headsetShownLevel = Integer.MIN_VALUE;
     private int headsetShownComponent;
+    /** The old borrowed camera-grip slot; withdrawn once so a real grip is not masked. */
+    private boolean gripCleared;
     private long sentAt = Long.MIN_VALUE / 2;
 
     WidgetDriver(Context context) {
@@ -87,7 +89,8 @@ final class WidgetDriver {
         long now = SystemClock.elapsedRealtime();
         boolean resend = nextCase >= 0 && now - sentAt > RESEND_MS;
         // Evaluate physical connection on every update, but avoid repeating unchanged broadcasts.
-        boolean widgetChanged = nextHeadset != headset || nextCase != caseLevel || nextCharging != charging || resend;
+        boolean widgetChanged = nextHeadset != headset || nextCase != caseLevel || nextCharging != charging
+            || resend || !gripCleared;
         // Case advertisements can retain valid earbud levels long after both buds are docked.
         boolean bothCharging = charging(state.readings, 4) && charging(state.readings, 2);
         boolean showHeadset = nextHeadset >= 0 && !bothCharging && boundDeviceConnected(state);
@@ -105,10 +108,11 @@ final class WidgetDriver {
         charging = nextCharging;
         if (widgetChanged) {
             sentAt = now;
-            try {
-                context.sendBroadcast(new Intent(GRIP).putExtra(GRIP_CONNECTED, nextCase >= 0 ? 1 : 0)
-                    .putExtra("batteryLevel", Math.max(nextCase, 0))
-                    .putExtra("batteryStats", nextCharging ? "Charging" : "Discharging"));
+            // The provider now exports the case inside the AirPods layout, so the camera-grip slot
+            // stays free for a real grip. Withdraw the borrowed grip once, then let the widget poll.
+            if (!gripCleared) try {
+                gripCleared = true;
+                context.sendBroadcast(new Intent(GRIP).putExtra(GRIP_CONNECTED, 0));
             } catch (RuntimeException error) {
                 DiagnosticLog.w("HyperPods-XL", "Widget case refresh skipped", error);
             }

@@ -23,6 +23,8 @@ set_target_properties(effect_aidl_ndk PROPERTIES POSITION_INDEPENDENT_CODE ON CX
 
 add_library(hyperpods_audio SHARED
     bluetooth_audio.cpp
+    maml_widget.cpp
+    maml_patch.cpp
     "${PORT}/core/codec_registry.cpp"
     "${PORT}/core/dolby_hal_stage.cpp"
     "${PORT}/core/elf_symbols.cpp"
@@ -36,7 +38,7 @@ add_library(hyperpods_audio SHARED
     "${PORT}/aeld/aeld_fdk.cpp"
     "${PORT}/aeld/aeld_packet.cpp"
     "${PORT}/aeld/aeld_source.cpp")
-target_include_directories(hyperpods_audio PRIVATE "${PORT}/core" "${PORT}/aeld")
+target_include_directories(hyperpods_audio PRIVATE "${PORT}/core" "${PORT}/aeld" "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_features(hyperpods_audio PRIVATE cxx_std_20)
 target_compile_options(hyperpods_audio PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti
     -fvisibility=hidden -fvisibility-inlines-hidden)

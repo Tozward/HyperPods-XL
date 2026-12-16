@@ -92,7 +92,8 @@ size_t search(Bytes elf, uintptr_t load_bias, SymbolQuery* queries, size_t query
     return found;
 }
 
-void* search_containing(Bytes elf, uintptr_t load_bias, const char* needle) {
+void* search_containing(Bytes elf, uintptr_t load_bias, const char* needle,
+                        const char* second = nullptr) {
     size_t count = 0;
     const Elf64_Shdr* table = sections(elf, &count);
     if (!table || !needle || !*needle) return nullptr;
@@ -111,7 +112,8 @@ void* search_containing(Bytes elf, uintptr_t load_bias, const char* needle) {
                 continue;
             const char* name = reinterpret_cast<const char*>(strings.data + symbol[s].st_name);
             size_t limit = strings.size - symbol[s].st_name;
-            if (strnlen(name, limit) < limit && strstr(name, needle) != nullptr) {
+            if (strnlen(name, limit) < limit && strstr(name, needle) != nullptr &&
+                (second == nullptr || strstr(name, second) != nullptr)) {
                 return reinterpret_cast<void*>(load_bias + symbol[s].st_value);
             }
         }
@@ -203,6 +205,33 @@ void* resolve_symbol_containing(const char* path, uintptr_t load_bias, const cha
         uint8_t* inner = unxz(compressed, &size);
         if (inner) {
             found = search_containing({inner, size}, load_bias, needle);
+            free(inner);
+        }
+    }
+    munmap(mapping, status.st_size);
+    return found;
+}
+
+void* resolve_symbol_containing_both(const char* path, uintptr_t load_bias, const char* first,
+                                     const char* second) {
+    if (!first || !*first || !second || !*second) return nullptr;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return nullptr;
+    struct stat status {};
+    void* mapping = MAP_FAILED;
+    if (fstat(fd, &status) == 0 && status.st_size > 0)
+        mapping = mmap(nullptr, status.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (mapping == MAP_FAILED) return nullptr;
+    Bytes file{static_cast<const uint8_t*>(mapping), static_cast<size_t>(status.st_size)};
+
+    void* found = search_containing(file, load_bias, first, second);
+    Bytes compressed{};
+    if (!found && named_section(file, ".gnu_debugdata", &compressed)) {
+        size_t size = 0;
+        uint8_t* inner = unxz(compressed, &size);
+        if (inner) {
+            found = search_containing({inner, size}, load_bias, first, second);
             free(inner);
         }
     }

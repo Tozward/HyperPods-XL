@@ -19,4 +19,8 @@ size_t resolve_symbols(const char* path, uintptr_t load_bias, SymbolQuery* queri
 // Resolves the first function symbol whose name contains `needle`.
 void* resolve_symbol_containing(const char* path, uintptr_t load_bias, const char* needle);
 
+// Resolves the first function symbol whose name contains both `first` and `second`.
+void* resolve_symbol_containing_both(const char* path, uintptr_t load_bias, const char* first,
+                                     const char* second);
+
 }  // namespace port

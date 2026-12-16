@@ -8,6 +8,12 @@
 
 namespace port {
 
+using Hook = int (*)(void*, void*, void**);
+using Unhook = int (*)(void*);
+// The hook entry points libxposed supplied at native_init.
+Hook active_hook();
+Unhook active_unhook();
+
 // Module log line (tag HyperPods-Audio, "stage=module event=...").
 void info(const char* event, int a, int b);
 

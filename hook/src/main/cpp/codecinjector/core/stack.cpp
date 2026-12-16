@@ -17,6 +17,7 @@
 #include <mutex>
 
 #include "elf_symbols.h"
+#include "maml_widget.h"
 #include "registration.h"
 #include "vendor_dispatch.h"
 
@@ -505,6 +506,10 @@ void install() {
 }
 void library_loaded(const char* name, void*) {
     if (!name) return;
+    if (maml_target_process()) {
+        maml_library_loaded(name);
+        return;
+    }
     size_t length = strlen(name), suffix = sizeof("libbluetooth_jni.so") - 1;
     if (length >= suffix && strcmp(name + length - suffix, "libbluetooth_jni.so") == 0) install();
 }
@@ -514,6 +519,9 @@ void info(const char* event, int a, int b) {
     __android_log_print(ANDROID_LOG_WARN, "HyperPods-Audio", "stage=module event=%s pid=%d a=%d b=%d",
                         event, getpid(), a, b);
 }
+
+Hook active_hook() { return hook; }
+Unhook active_unhook() { return unhook; }
 
 bool installed() { return installed_hooks.load(std::memory_order_acquire); }
 
@@ -551,9 +559,16 @@ struct NativeAPIEntries {
 };
 extern "C" __attribute__((visibility("default"), used))
 NativeOnModuleLoaded native_init(const NativeAPIEntries* api) {
-    if (!port::target_process() || !api || !api->hook_func || !api->unhook_func) return nullptr;
+    if (!api || !api->hook_func || !api->unhook_func) return nullptr;
+    const bool bluetooth = port::target_process();
+    const bool maml = !bluetooth && port::maml_target_process();
+    if (!bluetooth && !maml) return nullptr;
     port::hook = api->hook_func;
     port::unhook = api->unhook_func;
+    if (maml) {
+        port::maml_install();
+        return port::library_loaded;
+    }
     port::install();  // the image may already be loaded; otherwise library_loaded() installs it
     return port::library_loaded;
 }
