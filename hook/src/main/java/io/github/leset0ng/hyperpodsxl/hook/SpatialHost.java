@@ -75,6 +75,9 @@ final class SpatialHost extends Binder {
     private boolean route;
     private boolean codec;
     private boolean available;
+    private boolean systemSpatializerCapable;
+    private boolean systemSpatializerActive;
+    private Spatializer.OnSpatializerStateChangedListener spatializerListener;
     private IBinder client;
     private IBinder.DeathRecipient death;
     private long sequence = -1;
@@ -265,6 +268,7 @@ final class SpatialHost extends Binder {
             DiagnosticLog.w(TAG, "Bluetooth audio playback monitor unavailable", error);
         }
         observeMediaRoute();
+        observeSystemSpatializer();
         refresh();
         adapter.getProfileProxy(context, profileListener, BluetoothProfile.A2DP);
         adapter.getProfileProxy(context, profileListener, BluetoothProfile.HEADSET);
@@ -304,10 +308,13 @@ final class SpatialHost extends Binder {
         boolean previousCodec = codec;
         boolean previousAvailable = available;
         boolean previousFixed = fixed;
+        boolean previousSystemCapable = systemSpatializerCapable;
+        boolean previousSystemActive = systemSpatializerActive;
         String target = config.getBoolean("enabled", false) ? config.getString("address", "") : "";
         if (!BluetoothAdapter.checkBluetoothAddress(target)) target = "";
         if (!address.equals(target)) {
             BluetoothAudioNative.setEnabled(false);
+            BluetoothAudioNative.setSystemSpatializer(false);
             stopTracking();
             audioGateMode = SpatialWire.GATE_ALLOW;
             cancelAvrcpVolumeSync();
@@ -319,6 +326,9 @@ final class SpatialHost extends Binder {
             fixed = preferences.getBoolean(BluetoothAudioWire.FIXED_PREFERENCE + ":" + address, false);
             BluetoothAudioNative.setTarget(address.isEmpty() ? 0 : Long.parseLong(address.replace(":", ""), 16));
         }
+        systemSpatializerCapable = !address.isEmpty() && SpatialOutputPreference.canBeSpatialized(address);
+        systemSpatializerActive = isSystemSpatializerActive();
+        BluetoothAudioNative.setSystemSpatializer(systemSpatializerCapable && systemSpatializerActive);
         route = false;
         codec = false;
         available = false;
@@ -353,7 +363,9 @@ final class SpatialHost extends Binder {
                 BluetoothAudioNative.setEnabled(true);
             }
             if (!address.equals(previousAddress) || route != previousRoute || codec != previousCodec ||
-                    available != previousAvailable || fixed != previousFixed) scheduleChangeNotice();
+                    available != previousAvailable || fixed != previousFixed ||
+                    systemSpatializerCapable != previousSystemCapable ||
+                    systemSpatializerActive != previousSystemActive) scheduleChangeNotice();
         }
     }
 
@@ -387,12 +399,50 @@ final class SpatialHost extends Binder {
             }
             fixed = systemEnabled;
         }
-        if (systemEnabled) {
+        if (!systemSpatializerCapable && systemEnabled) {
             legacy.setEnabled(system, device, false);
             if (legacy.isEnabled(system, device)) return false;
         }
         legacyPreferenceChecked = true;
         return true;
+    }
+
+    private void observeSystemSpatializer() {
+        if (system == null) return;
+        Spatializer.OnSpatializerStateChangedListener listener = new Spatializer.OnSpatializerStateChangedListener() {
+            @Override public void onSpatializerEnabledChanged(Spatializer s, boolean enabled) {
+                main.post(SpatialHost.this::onSystemSpatializerChanged);
+            }
+            @Override public void onSpatializerAvailableChanged(Spatializer s, boolean available) {
+                main.post(SpatialHost.this::onSystemSpatializerChanged);
+            }
+        };
+        try {
+            system.addOnSpatializerStateChangedListener(context.getMainExecutor(), listener);
+            spatializerListener = listener;
+        } catch (RuntimeException error) {
+            DiagnosticLog.w(TAG, "System Spatializer listener unavailable", error);
+        }
+    }
+
+    private boolean isSystemSpatializerActive() {
+        if (system == null) return false;
+        try {
+            return system.isEnabled() && system.isAvailable();
+        } catch (RuntimeException error) {
+            return false;
+        }
+    }
+
+    private synchronized void onSystemSpatializerChanged() {
+        if (closed || !ReloadLifecycle.isActive()) return;
+        boolean nextActive = isSystemSpatializerActive();
+        if (nextActive == systemSpatializerActive) return;
+        systemSpatializerActive = nextActive;
+        BluetoothAudioNative.setSystemSpatializer(systemSpatializerCapable && systemSpatializerActive);
+        DiagnosticLog.i(TAG, "System Spatializer active=" + systemSpatializerActive +
+            " capable=" + systemSpatializerCapable);
+        scheduleChangeNotice();
     }
 
     private synchronized void setFixedFromSystem(String target, boolean enabled) {
@@ -577,7 +627,9 @@ final class SpatialHost extends Binder {
         response.putBoolean("available", available);
         response.putBoolean("compatible", fixed);
         response.putBoolean("enabled", fixed && available);
-        response.putBoolean("rendering", fixed && available && (nativeStatus & BluetoothAudioNative.RENDERING) != 0);
+        boolean nativeRendering = (nativeStatus & BluetoothAudioNative.RENDERING) != 0;
+        boolean systemRendering = systemSpatializerCapable && systemSpatializerActive;
+        response.putBoolean("rendering", fixed && available && (nativeRendering || systemRendering));
         response.putBoolean("nativeActive", client != null);
         response.putBoolean("headAvailable", client != null && (nativeStatus & BluetoothAudioNative.TRACKING) != 0);
         response.putString(BluetoothAudioWire.QUERY, codec ? "AAC-ELD" : "");
@@ -1082,6 +1134,7 @@ final class SpatialHost extends Binder {
         pendingVolumeSync = false;
         avrcpService = null;
         BluetoothAudioNative.setEnabled(false);
+        BluetoothAudioNative.setSystemSpatializer(false);
         BluetoothAudioNative.setTarget(0);
         stopTracking();
         config.unregisterOnSharedPreferenceChangeListener(configListener);
@@ -1091,6 +1144,11 @@ final class SpatialHost extends Binder {
         try { context.unregisterReceiver(routes); } catch (IllegalArgumentException ignored) {}
         audio.removeOnModeChangedListener(modeListener);
         audio.unregisterAudioDeviceCallback(devices);
+        if (system != null && spatializerListener != null) {
+            try { system.removeOnSpatializerStateChangedListener(spatializerListener); }
+            catch (RuntimeException ignored) {}
+            spatializerListener = null;
+        }
         if (playbackCallback != null) {
             try { audio.unregisterAudioPlaybackCallback(playbackCallback); }
             catch (RuntimeException ignored) {}

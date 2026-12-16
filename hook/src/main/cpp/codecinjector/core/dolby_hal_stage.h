@@ -26,6 +26,7 @@ public:
     void process(int32_t* pcm, size_t frames);
 
     void set_enabled(bool enabled);
+    void set_system_spatializer(bool active);
     void set_pose(const std::array<float, 3>& radians, int64_t captured_ms);
     bool ready() const { return ready_.load(std::memory_order_acquire); }
     bool rendering() const;
@@ -36,6 +37,7 @@ private:
     std::mutex mutex_;
     std::unique_ptr<Session> session_;
     std::atomic<bool> enabled_{false};
+    std::atomic<bool> system_spatializer_{false};
     std::atomic<bool> ready_{false};
     std::atomic<uint32_t> generation_{0};
     std::atomic<int64_t> active_ms_{0};

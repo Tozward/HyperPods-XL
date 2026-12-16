@@ -33,6 +33,11 @@ Java_io_github_leset0ng_hyperpodsxl_hook_BluetoothAudioNative_setEnabled(JNIEnv*
 }
 
 extern "C" JNIEXPORT void JNICALL
+Java_io_github_leset0ng_hyperpodsxl_hook_BluetoothAudioNative_setSystemSpatializer(JNIEnv*, jclass, jboolean active) {
+    port::spatial().set_system_spatializer(active);
+}
+
+extern "C" JNIEXPORT void JNICALL
 Java_io_github_leset0ng_hyperpodsxl_hook_BluetoothAudioNative_setPose(JNIEnv*, jclass, jfloat x, jfloat y,
                                                         jfloat z, jlong captured) {
     port::spatial().set_pose({x, y, z}, captured);

@@ -229,6 +229,15 @@ void DolbyHalStage::set_enabled(bool enabled) {
     }
 }
 
+void DolbyHalStage::set_system_spatializer(bool active) {
+    if (system_spatializer_.exchange(active) != active) {
+        if (!active && enabled_.load()) active_ms_.store(elapsedRealtimeMs());
+        generation_.fetch_add(1);
+        __android_log_print(ANDROID_LOG_WARN, kTag, "stage=dolby event=system_spatializer active=%d",
+                            active ? 1 : 0);
+    }
+}
+
 void DolbyHalStage::set_pose(const std::array<float, 3>& radians, int64_t captured_ms) {
     std::lock_guard<std::mutex> lock(pose_mutex_);
     pose_ = radians;
@@ -238,8 +247,8 @@ void DolbyHalStage::set_pose(const std::array<float, 3>& radians, int64_t captur
 
 bool DolbyHalStage::rendering() const {
     const int64_t last = last_rendered_ms_.load();
-    return ready() && enabled_.load() && last > 0 && last >= active_ms_.load() &&
-        elapsedRealtimeMs() - last < 1000;
+    return ready() && enabled_.load() && !system_spatializer_.load() &&
+        last > 0 && last >= active_ms_.load() && elapsedRealtimeMs() - last < 1000;
 }
 
 bool DolbyHalStage::tracking() const {
@@ -387,7 +396,7 @@ void DolbyHalStage::stop() {
 
 void DolbyHalStage::process(int32_t* pcm, size_t frames) {
     std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
-    if (!lock.owns_lock() || !session_ || !enabled_.load()) return;
+    if (!lock.owns_lock() || !session_ || !enabled_.load() || system_spatializer_.load()) return;
     Session& s = *session_;
     // An unresponsive HAL is not waited on again; the next session start creates a new effect.
     if (frames != s.frames || s.failures >= kMaxConsecutiveFailures) return;
