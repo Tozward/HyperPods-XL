@@ -202,6 +202,8 @@ final class HubReader implements SharedPreferences {
             case "panel_anc": return c.control(0x0d, 0);
             case "panel_anc_available": return c.controls.containsKey(0x0d);
             case "panel_anc_pending": return c.ancPending;
+            case "panel_adaptive": return c.control(0x2e, -1);
+            case "panel_adaptive_available": return c.controls.containsKey(0x2e);
             case "panel_readback_until": return c.refreshUntil;
             case "panel_audio_route": return c.audioRoute;
             case "panel_ear_detection": return c.control(0x0a, 0);
@@ -225,6 +227,7 @@ final class HubReader implements SharedPreferences {
         for (String key : new String[] {"address", "enabled", "summary", "updated", "panel_heartbeat", "replace_system_popup",
                 "native_connected", "native_left", "native_right", "native_box", "native_box_history", "native_charging",
                 "widget_headset", "panel_model", "panel_product", "panel_anc", "panel_anc_available", "panel_anc_pending",
+                "panel_adaptive", "panel_adaptive_available",
                 "panel_readback_until", "panel_audio_route", "panel_ear_detection", "panel_one_bud_anc", "panel_off_mode",
                 "panel_spatial_enabled", "panel_spatial_available", "panel_spatial_pending", "panel_wear_count",
                 "panel_left_wearing", "panel_right_wearing", "smart_routing", "smart_routing_awake"}) {

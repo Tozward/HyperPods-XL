@@ -104,9 +104,10 @@ public final class HyperPodsModule extends XposedModule {
         if (pkg.equals("com.android.systemui")) {
             if (!processName.equals(pkg)) return;
             try {
-                SystemUiHandleIconHook.install(this, loader, getRemotePreferences("device_state"));
+                SharedPreferences deviceState = getRemotePreferences("device_state");
+                SystemUiHandleIconHook.install(this, loader, deviceState);
                 installed("SystemUI handle battery icon");
-                try { DeviceCenterIconHook.install(this, loader); installed("SystemUI Device Center icon"); }
+                try { DeviceCenterIconHook.install(this, loader, deviceState); installed("SystemUI Device Center icon"); }
                 catch (Throwable error) { installationFailure("SystemUI Device Center icon", error); }
             } catch (Throwable error) {
                 installationFailure("SystemUI handle battery icon", error);

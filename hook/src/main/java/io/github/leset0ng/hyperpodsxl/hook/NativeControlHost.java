@@ -200,6 +200,15 @@ final class NativeControlHost {
             result.putInt("extra_command_state", accepted ? 1 : 0);
             return result;
         }
+        if ("send_command".equals(action) && "hyperpods_adaptive".equals(key)) {
+            int value;
+            try { value = Integer.parseInt(request.getString("extra_value", ""), 16); }
+            catch (NumberFormatException ignored) { value = -1; }
+            HubHost hub = HubHost.current();
+            boolean accepted = hub != null && hub.requestAdaptiveFromHost(address, value);
+            result.putInt("extra_command_state", accepted ? 1 : 0);
+            return result;
+        }
         if ("set_state".equals(action)) return result;
         if ("send_command".equals(action)) {
             result.putInt("extra_command_state", 0);
@@ -258,6 +267,24 @@ final class NativeControlHost {
             result.putInt("extra_command_state", accepted ? 1 : 0);
             return result;
         }
+        if ("send_command".equals(action) && "hyperpods_adaptive".equals(key)) {
+            int value;
+            try { value = Integer.parseInt(request.getString("extra_value", ""), 16); }
+            catch (NumberFormatException ignored) { value = -1; }
+            boolean accepted = false;
+            if (value >= 0 && value <= 100) {
+                if (preferences.getBoolean("panel_anc_available", false) &&
+                    preferences.getInt("panel_anc", 0) == 4 &&
+                    !preferences.getBoolean("panel_anc_pending", false) && send("adaptive", value)) {
+                    accepted = true;
+                } else if (preferences.getBoolean("smart_routing_awake", false)) {
+                    HubHost hub = HubHost.current();
+                    accepted = hub != null && hub.requestAdaptiveFromHost(address, value);
+                }
+            }
+            result.putInt("extra_command_state", accepted ? 1 : 0);
+            return result;
+        }
         if ("send_command".equals(action) && "hyperpods_spatial".equals(key)) {
             String value = request.getString("extra_value", "");
             HubHost hub = HubHost.current();
@@ -283,6 +310,10 @@ final class NativeControlHost {
         if ("air_anc".equals(key)) {
             int value = preferences.getInt("panel_anc", 0);
             return value >= 1 && value <= 4 ? String.format(Locale.ROOT, "%02X", value) : "";
+        }
+        if ("hyperpods_adaptive".equals(key)) {
+            int value = preferences.getInt("panel_adaptive", -1);
+            return value >= 0 && value <= 100 ? String.format(Locale.ROOT, "%02X", value) : "";
         }
         if ("air_wear_state_format".equals(key)) {
             int count = preferences.getInt("panel_wear_count", -1);

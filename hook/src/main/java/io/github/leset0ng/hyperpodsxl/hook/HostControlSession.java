@@ -427,6 +427,7 @@ final class HostControlSession {
     boolean enqueuePanelCommand(String command, int value) {
         int id = switch (command == null ? "" : command) {
             case "anc" -> 0x0d;
+            case "adaptive" -> ControlCommands.ADAPTIVE;
             case "ear_detection" -> 0x0a;
             case "one_bud_anc" -> 0x1b;
             case "off_mode" -> 0x34;

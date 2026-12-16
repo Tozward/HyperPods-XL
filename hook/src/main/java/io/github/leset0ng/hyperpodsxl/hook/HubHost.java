@@ -1128,6 +1128,12 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
         return controlSession != null && controlSession.enqueuePanelCommand("anc", value);
     }
 
+    boolean requestAdaptiveFromHost(String target, int value) {
+        if (closed || !ReloadLifecycle.isActive() || !isSmartRoutingEnabled() || value < 0 || value > 100) return false;
+        if (target == null || !target.equalsIgnoreCase(address)) return false;
+        return controlSession != null && controlSession.enqueuePanelCommand("adaptive", value);
+    }
+
     void requestWakeFromHost(boolean takeOver) {
         requestWakeFromHost(takeOver, null, 0);
     }

@@ -1,11 +1,18 @@
 package io.github.leset0ng.hyperpodsxl.hook;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothManager;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.InsetDrawable;
 import android.net.Uri;
@@ -15,10 +22,15 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.ViewParent;
+import android.view.animation.DecelerateInterpolator;
+import android.view.animation.PathInterpolator;
 import android.widget.ImageView;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 import io.github.libxposed.api.XposedModule;
 import java.lang.ref.WeakReference;
@@ -101,11 +113,15 @@ final class NativeControlPanelAdapter {
         final WeakReference<View> adaptive;
         final List<WeakReference<View>> nativeOrder = new ArrayList<>();
         final View.OnClickListener[] originalListeners = new View.OnClickListener[4];
+        WeakReference<AdaptiveExpandedView> expandedView;
         String address;
         long lastRequest;
+        long lastAdaptiveRequest;
         int lastMode;
         int optimisticMode;
         long optimisticUntil;
+        int optimisticAdaptive = -1;
+        long optimisticAdaptiveUntil;
         Panel(View detail, View adaptive, String address, ViewGroup card) {
             this.detail = new WeakReference<>(detail);
             this.card = new WeakReference<>(card);
@@ -115,7 +131,7 @@ final class NativeControlPanelAdapter {
         }
 
         void arrange(ViewGroup card, boolean boundDevice) {
-            if (nativeOrder.size() != 4 || card.getChildCount() != 4) return;
+            if (nativeOrder.size() != 4 || card.getChildCount() < 4) return;
             List<View> items = new ArrayList<>();
             for (WeakReference<View> reference : nativeOrder) {
                 View item = reference.get();
@@ -352,7 +368,8 @@ final class NativeControlPanelAdapter {
         listener = (prefs, key) -> {
             if (!active()) return;
             if (key == null || "panel_anc".equals(key) || "panel_anc_pending".equals(key) ||
-                "panel_anc_available".equals(key) || "native_connected".equals(key) ||
+                "panel_anc_available".equals(key) || "panel_adaptive".equals(key) ||
+                "panel_adaptive_available".equals(key) || "native_connected".equals(key) ||
                 "panel_readback_until".equals(key) || "panel_audio_route".equals(key) ||
                 "panel_model".equals(key) || "address".equals(key) || "enabled".equals(key) ||
                 "smart_routing_awake".equals(key)) {
@@ -466,6 +483,16 @@ final class NativeControlPanelAdapter {
         return panel.optimisticMode;
     }
 
+    private int effectiveAdaptive(Panel panel, int confirmed) {
+        if (panel == null || panel.optimisticAdaptive < 0) return confirmed;
+        long now = SystemClock.elapsedRealtime();
+        if (confirmed == panel.optimisticAdaptive || now > panel.optimisticAdaptiveUntil) {
+            panel.optimisticAdaptive = -1;
+            return confirmed;
+        }
+        return panel.optimisticAdaptive;
+    }
+
     private boolean refresh(View detail) throws ReflectiveOperationException {
         if (!active()) return false;
         // Track the card before the first AACP report. The hub may become ready
@@ -483,8 +510,12 @@ final class NativeControlPanelAdapter {
         int mode = confirmedMode(detail);
         Panel panel = panels.get(card);
         if (mode == 0) {
-            if (panel != null) panel.arrange(card, false);
-            if (panel != null) panel.lastMode = 0;
+            if (panel != null) {
+                setExpandedVisible(card, panel, false);
+                setNativeItemsVisible(panel, true);
+                panel.arrange(card, false);
+                panel.lastMode = 0;
+            }
             if (panel != null && panel.adaptive.get() != null) panel.adaptive.get().setVisibility(View.GONE);
             applyControlAvailability(detail);
             return false;
@@ -524,11 +555,19 @@ final class NativeControlPanelAdapter {
             applyAdaptiveIcon(adaptive);
         }
         View adaptive = panel.adaptive.get();
-        if (adaptive == null || card.getChildCount() != 4 || adaptive.getParent() != card) return false;
+        if (adaptive == null || panel.nativeOrder.size() != 4 || adaptive.getParent() != card) return false;
         panel.address = target;
-        adaptive.setVisibility(View.VISIBLE);
-        panel.arrange(card, true);
+        int previousMode = panel.lastMode;
         int displayMode = effectiveMode(panel, mode);
+        boolean expanded = displayMode == 4;
+        AdaptiveExpandedView existingSlider = panel.expandedView == null ? null : panel.expandedView.get();
+        boolean animatingSlotChange = previousMode != 0 && previousMode != displayMode && displayMode != 0;
+        if (!expanded && !animatingSlotChange && (existingSlider == null || !existingSlider.isAnimatingTransition())) {
+            setExpandedVisible(card, panel, false);
+            setNativeItemsVisible(panel, true);
+            adaptive.setVisibility(View.VISIBLE);
+        }
+        panel.arrange(card, true);
         Object section = ancSection.get(detail);
         if (section != null) currentNativeMode.setInt(section, switch (displayMode) { case 1 -> 2; case 2 -> 0; case 3 -> 1; default -> -1; });
         if (panel.lastMode != displayMode) {
@@ -536,14 +575,53 @@ final class NativeControlPanelAdapter {
             panel.lastMode = displayMode;
         }
         boolean standby = isSmartRoutingStandbyDetail(detail);
+        boolean smartAwake = preferences.getBoolean("smart_routing_awake", false);
+        boolean enabled = standby || smartAwake || (preferences.getBoolean("native_connected", false) &&
+            preferences.getLong("panel_readback_until", 0) == 0 && !preferences.getBoolean("panel_anc_pending", false));
         if (standby) {
             applyControlAvailability(detail, true, false);
-            applySelectCardAvailability(detail, "anc_select_card", pkg, true, true, false);
+            applySelectCardAvailability(detail, "anc_select_card", pkg, !expanded, !expanded, false);
         } else {
-            boolean smartAwake = preferences.getBoolean("smart_routing_awake", false);
-            boolean enabled = smartAwake || (preferences.getBoolean("native_connected", false) &&
-                preferences.getLong("panel_readback_until", 0) == 0 && !preferences.getBoolean("panel_anc_pending", false));
-            applyControlAvailability(detail, false, enabled);
+            applyControlAvailability(detail, false, enabled && !expanded);
+        }
+        if (expanded) {
+            setNativeItemsVisible(panel, false);
+            AdaptiveExpandedView slider = ensureExpandedView(card, panel);
+            int rawStrength = preferences.getInt("panel_adaptive", -1);
+            boolean strengthReported = (preferences.getBoolean("panel_adaptive_available", false) || standby) &&
+                rawStrength >= 0 && rawStrength <= 100;
+            int strength = effectiveAdaptive(panel, strengthReported ? rawStrength : -1);
+            slider.updateState(strength, enabled, enabled, standby);
+            setExpandedVisible(card, panel, true);
+            if (previousMode == 0) {
+                slider.snapExpanded(true);
+            } else if (previousMode != 4) {
+                slider.animateToExpanded(visualSlotIndex(previousMode));
+            }
+        } else if (previousMode == 4 && existingSlider != null) {
+            setNativeItemsVisible(panel, false);
+            setExpandedVisible(card, panel, true);
+            Panel endpointPanel = panel;
+            existingSlider.animateToCollapsed(visualSlotIndex(displayMode), () -> {
+                if (endpointPanel.lastMode == 4) return;
+                setExpandedVisible(card, endpointPanel, false);
+                setNativeItemsVisible(endpointPanel, true);
+                View adp = endpointPanel.adaptive.get();
+                if (adp != null) adp.setVisibility(View.VISIBLE);
+            });
+        } else if (previousMode != 0 && previousMode != displayMode && displayMode != 0) {
+            setNativeItemsVisible(panel, false);
+            AdaptiveExpandedView slider = ensureExpandedView(card, panel);
+            slider.updateState(-1, enabled, false, standby);
+            setExpandedVisible(card, panel, true);
+            Panel endpointPanel = panel;
+            slider.animateSlotSwitch(visualSlotIndex(previousMode), visualSlotIndex(displayMode), () -> {
+                if (endpointPanel.lastMode == 4) return;
+                setExpandedVisible(card, endpointPanel, false);
+                setNativeItemsVisible(endpointPanel, true);
+                View adp = endpointPanel.adaptive.get();
+                if (adp != null) adp.setVisibility(View.VISIBLE);
+            });
         }
         if (layoutChanged) {
             card.setVisibility(View.VISIBLE);
@@ -617,11 +695,7 @@ final class NativeControlPanelAdapter {
             panel.lastRequest = now;
             panel.optimisticMode = targetMode;
             panel.optimisticUntil = now + 8_000L;
-            ViewGroup card = panel.card.get();
-            if (card != null && panel.lastMode != targetMode) {
-                selectItem.invoke(card, index(targetMode));
-                panel.lastMode = targetMode;
-            }
+            refresh(detail);
             main.postDelayed(synchronize, 8_200L);
             clicked.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
             String target = panel.address;
@@ -654,12 +728,112 @@ final class NativeControlPanelAdapter {
         }
     }
 
+    private void requestAdaptive(Panel panel, View source, int targetStrength) {
+        if (!active()) return;
+        int clamped = Math.max(0, Math.min(100, targetStrength));
+        try {
+            View detail = panel.detail.get();
+            long now = SystemClock.elapsedRealtime();
+            boolean standby = isSmartRoutingStandbyDetail(detail);
+            boolean smartAwake = preferences.getBoolean("smart_routing_awake", false);
+            if (detail == null || (!standby && !(smartAwake && freshTarget(panel.address)) && (confirmedMode(detail) == 0 || !fresh(panel.address))) ||
+                now - panel.lastAdaptiveRequest < 200) return;
+            if (!standby && !smartAwake && preferences.getBoolean("panel_anc_pending", false)) return;
+            if (panel.optimisticAdaptive < 0 && preferences.getInt("panel_adaptive", -1) == clamped &&
+                !preferences.getBoolean("panel_anc_pending", false)) return;
+            panel.lastAdaptiveRequest = now;
+            panel.optimisticAdaptive = clamped;
+            panel.optimisticAdaptiveUntil = now + 8_000L;
+            main.postDelayed(synchronize, 8_200L);
+            String target = panel.address;
+            String wireValue = String.format(Locale.ROOT, "%02X", clamped);
+            Context context = source.getContext().getApplicationContext();
+            pendingCommands.incrementAndGet();
+            try { commands.execute(() -> {
+                try {
+                    if (!fresh(target) && !standby && !preferences.getBoolean("smart_routing_awake", false)) return;
+                    BluetoothManager manager = context.getSystemService(BluetoothManager.class);
+                    if (manager == null || manager.getAdapter() == null) return;
+                    Bundle request = new Bundle();
+                    request.putString("extra_key", "hyperpods_adaptive");
+                    request.putString("extra_value", wireValue);
+                    request.putParcelable(BluetoothDevice.EXTRA_DEVICE, manager.getAdapter().getRemoteDevice(target));
+                    Bundle result = context.getContentResolver().call(REPOSITORY, "airpodsRepository", "send_command", request);
+                    if (result == null || result.getInt("extra_command_state", 0) != 1)
+                        DiagnosticLog.w("HyperPods-XL", "Native adaptive strength " + wireValue + " was not accepted");
+                } catch (RuntimeException error) {
+                    DiagnosticLog.w("HyperPods-XL", "Native adaptive strength unavailable", error);
+                } finally {
+                    pendingCommands.decrementAndGet();
+                }
+            }); } catch (RuntimeException error) {
+                pendingCommands.decrementAndGet();
+                throw error;
+            }
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            DiagnosticLog.w("HyperPods-XL", "Native adaptive slider unavailable", error);
+        }
+    }
+
+    private AdaptiveExpandedView ensureExpandedView(ViewGroup card, Panel panel) {
+        AdaptiveExpandedView existing = panel.expandedView == null ? null : panel.expandedView.get();
+        if (existing != null && existing.getParent() == card) return existing;
+        AdaptiveExpandedView view = new AdaptiveExpandedView(card.getContext(), panel);
+        int height = measureNativeItemHeight(card, panel);
+        view.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height));
+        view.setVisibility(View.GONE);
+        card.addView(view);
+        panel.expandedView = new WeakReference<>(view);
+        return view;
+    }
+
+    private static int measureNativeItemHeight(ViewGroup card, Panel panel) {
+        for (WeakReference<View> reference : panel.nativeOrder) {
+            View item = reference.get();
+            if (item == null) continue;
+            if (item.getHeight() > 0) return item.getHeight();
+            item.measure(
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+            if (item.getMeasuredHeight() > 0) return item.getMeasuredHeight();
+        }
+        return Math.round(56f * card.getResources().getDisplayMetrics().density);
+    }
+
+    private void setExpandedVisible(ViewGroup card, Panel panel, boolean visible) {
+        AdaptiveExpandedView view = panel.expandedView == null ? null : panel.expandedView.get();
+        if (view == null) return;
+        int target = visible ? View.VISIBLE : View.GONE;
+        if (view.getVisibility() != target) {
+            view.setVisibility(target);
+            card.requestLayout();
+        }
+    }
+
+    private static void setNativeItemsVisible(Panel panel, boolean visible) {
+        int target = visible ? View.VISIBLE : View.GONE;
+        for (WeakReference<View> reference : panel.nativeOrder) {
+            View item = reference.get();
+            if (item == null) continue;
+            if (item.getVisibility() != target) item.setVisibility(target);
+            if (visible) {
+                if (item.getAlpha() != 1.0f) item.setAlpha(1.0f);
+                if (!item.isClickable()) item.setClickable(true);
+            }
+        }
+    }
+
     private static int modeForNativeIndex(int nativeIndex) {
         return switch (nativeIndex) { case 0 -> 3; case 1 -> 2; case 2 -> 1; default -> 4; };
     }
 
     private static int index(int mode) {
         return switch (mode) { case 1 -> 2; case 2 -> 1; case 3 -> 0; default -> 3; };
+    }
+
+    private static int visualSlotIndex(int mode) {
+        // Bound AirPods visual order is [Off(1), Transparency(3), Adaptive(4), ANC(2)].
+        return switch (mode) { case 1 -> 0; case 3 -> 1; case 4 -> 2; default -> 3; };
     }
 
     private boolean active() { return !closed && ReloadLifecycle.isActive(); }
@@ -737,6 +911,9 @@ final class NativeControlPanelAdapter {
             for (Map.Entry<ViewGroup, Panel> entry : panels.entrySet()) {
                 ViewGroup card = entry.getKey();
                 Panel panel = entry.getValue();
+                AdaptiveExpandedView expanded = panel.expandedView == null ? null : panel.expandedView.get();
+                if (expanded != null && expanded.getParent() == card) card.removeView(expanded);
+                setNativeItemsVisible(panel, true);
                 View adaptive = panel.adaptive.get();
                 for (int i = 0; i < panel.nativeOrder.size(); i++) {
                     View item = panel.nativeOrder.get(i).get();
@@ -839,12 +1016,16 @@ final class NativeControlPanelAdapter {
         int cardId = resourceId(detail, idName, "id");
         if (cardId == 0 || !(detail.findViewById(cardId) instanceof ViewGroup card)) return;
         float alpha = disconnected ? DISABLED_ALPHA : 1.0f;
+        Panel panel = "anc_select_card".equals(idName) ? panels.get(card) : null;
+        AdaptiveExpandedView expanded = panel != null && panel.expandedView != null ? panel.expandedView.get() : null;
+        boolean expandedVisible = expanded != null && expanded.getVisibility() == View.VISIBLE;
         for (int i = 0; i < card.getChildCount(); i++) {
             View item = card.getChildAt(i);
+            if (item instanceof AdaptiveExpandedView) continue;
             if (disconnected && item.isSelected()) item.setSelected(false);
             if (item.isEnabled() != enabled) item.setEnabled(enabled);
             if (item.isClickable() != clickable) item.setClickable(clickable);
-            setItemAlpha(item, alpha);
+            if (!expandedVisible) setItemAlpha(item, alpha);
         }
     }
 
@@ -893,6 +1074,597 @@ final class NativeControlPanelAdapter {
             int viewId = resourceId(detail, name, "id");
             View part = viewId == 0 ? null : detail.findViewById(viewId);
             if (part != null && part.getAlpha() != alpha) part.setAlpha(alpha);
+        }
+    }
+
+    private final class AdaptiveExpandedView extends View {
+        private static final int ZONE_NONE = 0;
+        private static final int ZONE_TRANSPARENCY = 1;
+        private static final int ZONE_SLIDER = 2;
+        private static final int ZONE_ANC = 3;
+
+        private final Panel panel;
+        private final Paint slotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint dotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint fallbackThumbPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint labelPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF slotRect = new RectF();
+        private final RectF thumbRect = new RectF();
+        private final DecelerateInterpolator interpolator = new DecelerateInterpolator();
+        private final int touchSlop;
+        private final float density;
+
+        private Drawable transparencyIcon;
+        private Drawable offIcon;
+        private Drawable ancIcon;
+        private Drawable adaptiveIcon;
+        private Drawable selectedThumbBg;
+        private String transparencyLabel = "";
+        private String offLabel = "";
+        private String ancLabel = "";
+        private String adaptiveLabel = "";
+        private float cachedIconCenterY = -1f;
+        private float cachedTextCenterY = -1f;
+        private int selectedColor = Color.BLACK;
+        private int unselectedColor = 0x99FFFFFF;
+        private int iconSizePx;
+
+        private int strength = -1;
+        private boolean modeEnabled = true;
+        private boolean sliderEnabled = false;
+        private boolean dimmed = false;
+
+        private final PathInterpolator transitionInterpolator = new PathInterpolator(0.22f, 1f, 0.36f, 1f);
+        private ValueAnimator transitionAnimator;
+        private float transitionProgress = 1f;
+        private int transitionSlotIndex = 2;
+        private float thumbSlotPos = 2f;
+        private boolean slotSwitching = false;
+        private boolean collapsing = false;
+
+        private float animStartFraction = 0.5f;
+        private float animTargetFraction = 0.5f;
+        private float currentFraction = 0.5f;
+        private long animStartTime = 0L;
+        private boolean animating = false;
+
+        private int pressedZone = ZONE_NONE;
+        private float downX;
+        private boolean dragging = false;
+        private float dragFraction = 0.5f;
+        private int lastDetentHaptic = -1;
+
+        AdaptiveExpandedView(Context context, Panel panel) {
+            super(context);
+            this.panel = panel;
+            this.density = context.getResources().getDisplayMetrics().density;
+            this.touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
+            this.iconSizePx = Math.round(22f * density);
+            resolveHostResources(context);
+            setClickable(true);
+        }
+
+        private void resolveHostResources(Context host) {
+            int selId = resourceId(this, "headset_control_select_item_text_selected", "color");
+            int unselId = resourceId(this, "headset_control_select_item_text_unselected", "color");
+            if (selId != 0) selectedColor = host.getColor(selId);
+            if (unselId != 0) unselectedColor = host.getColor(unselId);
+            fallbackThumbPaint.setColor(Color.WHITE);
+
+            int bgId = resourceId(this, "headset_control_select_item_bg_selected", "drawable");
+            if (bgId != 0) {
+                Drawable bg = host.getDrawable(bgId);
+                if (bg != null) selectedThumbBg = bg.mutate();
+            }
+            labelPaint.setTextAlign(Paint.Align.CENTER);
+            labelPaint.setTextSize(10f * host.getResources().getDisplayMetrics().scaledDensity);
+            int toolsIconId = resourceId(this, "tools_icon", "id");
+            int toolsTextId = resourceId(this, "tools_text", "id");
+            if (toolsIconId != 0 && panel.nativeOrder.size() >= 4) {
+                transparencyIcon = cloneIcon(panel.nativeOrder.get(0).get(), toolsIconId);
+                ancIcon = cloneIcon(panel.nativeOrder.get(1).get(), toolsIconId);
+                offIcon = cloneIcon(panel.nativeOrder.get(2).get(), toolsIconId);
+                View transItem = panel.nativeOrder.get(0).get();
+                if (transItem != null) {
+                    View icon = transItem.findViewById(toolsIconId);
+                    if (icon != null && icon.getHeight() > 0) {
+                        iconSizePx = icon.getWidth() > 0 ? icon.getWidth() : iconSizePx;
+                        cachedIconCenterY = icon.getTop() + icon.getHeight() * 0.5f;
+                    }
+                    if (toolsTextId != 0 && transItem.findViewById(toolsTextId) instanceof TextView tv) {
+                        labelPaint.setTextSize(tv.getTextSize());
+                        labelPaint.setTypeface(tv.getTypeface());
+                        if (tv.getHeight() > 0) {
+                            cachedTextCenterY = tv.getTop() + tv.getHeight() * 0.5f;
+                        }
+                    }
+                }
+                if (toolsTextId != 0) {
+                    transparencyLabel = readLabel(panel.nativeOrder.get(0).get(), toolsTextId);
+                    ancLabel = readLabel(panel.nativeOrder.get(1).get(), toolsTextId);
+                    offLabel = readLabel(panel.nativeOrder.get(2).get(), toolsTextId);
+                    adaptiveLabel = readLabel(panel.nativeOrder.get(3).get(), toolsTextId);
+                }
+                View adaptiveItem = panel.nativeOrder.get(3).get();
+                if (adaptiveItem != null) {
+                    View icon = adaptiveItem.findViewById(toolsIconId);
+                    if (icon != null && icon.getWidth() > 0) iconSizePx = icon.getWidth();
+                    if (selectedThumbBg == null && adaptiveItem.getBackground() != null && adaptiveItem.getBackground().getConstantState() != null) {
+                        selectedThumbBg = adaptiveItem.getBackground().getConstantState().newDrawable(host.getResources()).mutate();
+                        selectedThumbBg.setState(new int[] {android.R.attr.state_selected, android.R.attr.state_enabled});
+                    }
+                }
+            }
+            try {
+                Context module = host.createPackageContext(NativeControlWire.APP, 0);
+                int drawableId = module.getResources().getIdentifier("listening_adaptive", "drawable", NativeControlWire.APP);
+                if (drawableId != 0) adaptiveIcon = module.getDrawable(drawableId).mutate();
+            } catch (PackageManager.NameNotFoundException ignored) {}
+        }
+
+        private static String readLabel(View item, int toolsTextId) {
+            if (item == null) return "";
+            View v = item.findViewById(toolsTextId);
+            return v instanceof TextView tv && tv.getText() != null ? tv.getText().toString() : "";
+        }
+
+        private static Drawable cloneIcon(View item, int toolsIconId) {
+            if (item == null) return null;
+            View v = item.findViewById(toolsIconId);
+            if (!(v instanceof ImageView iv) || iv.getDrawable() == null) return null;
+            Drawable.ConstantState state = iv.getDrawable().getConstantState();
+            return state != null ? state.newDrawable(item.getResources()).mutate() : iv.getDrawable().mutate();
+        }
+
+        void updateState(int nextStrength, boolean modeEnabled, boolean sliderEnabled, boolean dimmed) {
+            boolean changed = this.strength != nextStrength || this.modeEnabled != modeEnabled ||
+                this.sliderEnabled != sliderEnabled || this.dimmed != dimmed;
+            if (nextStrength >= 0 && nextStrength != this.strength && !dragging) {
+                float target = nextStrength / 100f;
+                if (this.strength < 0) {
+                    currentFraction = target;
+                    animTargetFraction = target;
+                    animating = false;
+                } else {
+                    animStartFraction = currentFraction;
+                    animTargetFraction = target;
+                    animStartTime = SystemClock.uptimeMillis();
+                    animating = true;
+                }
+            }
+            this.strength = nextStrength;
+            this.modeEnabled = modeEnabled;
+            this.sliderEnabled = sliderEnabled;
+            this.dimmed = dimmed;
+            if (changed || animating) invalidate();
+        }
+
+        private float unitWidth() { return getWidth() / 5f; }
+        private boolean isRtl() { return getLayoutDirection() == LAYOUT_DIRECTION_RTL; }
+        private float toLogicalX(float x) { return isRtl() ? getWidth() - x : x; }
+        private float toPhysicalX(float logicalX) { return isRtl() ? getWidth() - logicalX : logicalX; }
+
+        private float fractionAt(float rawX) {
+            float unit = unitWidth();
+            float logical = toLogicalX(rawX);
+            float centerStart = unit * 1.5f;
+            float span = unit * 2f;
+            if (span <= 1f) return 0.5f;
+            return Math.max(0f, Math.min(1f, (logical - centerStart) / span));
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            cancelTransition();
+            super.onDetachedFromWindow();
+        }
+
+        private void cancelTransition() {
+            if (transitionAnimator != null) {
+                transitionAnimator.cancel();
+                transitionAnimator = null;
+            }
+            collapsing = false;
+            slotSwitching = false;
+        }
+
+        boolean isCollapsing() {
+            return collapsing;
+        }
+
+        boolean isAnimatingTransition() {
+            return collapsing || slotSwitching;
+        }
+
+        void snapExpanded(boolean expanded) {
+            cancelTransition();
+            transitionProgress = expanded ? 1f : 0f;
+            invalidate();
+        }
+
+        void animateSlotSwitch(int fromSlot, int toSlot, Runnable onFinished) {
+            float startSlot = slotSwitching ? thumbSlotPos : (float) fromSlot;
+            cancelTransition();
+            transitionProgress = 0f;
+            slotSwitching = true;
+            transitionSlotIndex = toSlot;
+            thumbSlotPos = startSlot;
+            invalidate();
+            if (getWidth() <= 0) {
+                post(() -> {
+                    if (isAttachedToWindow() && getVisibility() == View.VISIBLE && slotSwitching && transitionAnimator == null) {
+                        startSlotAnimator(thumbSlotPos, toSlot, onFinished);
+                    }
+                });
+            } else {
+                startSlotAnimator(startSlot, toSlot, onFinished);
+            }
+        }
+
+        private void startSlotAnimator(float startSlot, int toSlot, Runnable onFinished) {
+            transitionAnimator = ValueAnimator.ofFloat(startSlot, (float) toSlot);
+            transitionAnimator.setDuration(220L);
+            transitionAnimator.setInterpolator(transitionInterpolator);
+            transitionAnimator.addUpdateListener(anim -> {
+                thumbSlotPos = (float) anim.getAnimatedValue();
+                invalidate();
+            });
+            transitionAnimator.addListener(new AnimatorListenerAdapter() {
+                private boolean cancelled = false;
+
+                @Override
+                public void onAnimationCancel(Animator animation) {
+                    cancelled = true;
+                    slotSwitching = false;
+                }
+
+                @Override
+                public void onAnimationEnd(Animator animation) {
+                    transitionAnimator = null;
+                    slotSwitching = false;
+                    thumbSlotPos = toSlot;
+                    if (!cancelled && onFinished != null) onFinished.run();
+                }
+            });
+            transitionAnimator.start();
+        }
+
+        void animateToExpanded(int fromSlot) {
+            if (!collapsing && !slotSwitching && transitionAnimator != null && transitionAnimator.isRunning()) return;
+            float startProgress = collapsing ? transitionProgress : 0f;
+            float startSlot = slotSwitching ? thumbSlotPos : (float) fromSlot;
+            cancelTransition();
+            transitionSlotIndex = Math.round(startSlot);
+            thumbSlotPos = startSlot;
+            transitionProgress = startProgress;
+            invalidate();
+            if (getWidth() <= 0) {
+                post(() -> {
+                    if (isAttachedToWindow() && getVisibility() == View.VISIBLE && transitionAnimator == null && !collapsing) {
+                        startExpandAnimator(transitionSlotIndex, transitionProgress);
+                    }
+                });
+            } else {
+                startExpandAnimator(transitionSlotIndex, startProgress);
+            }
+        }
+
+        private void startExpandAnimator(int fromSlot, float startProgress) {
+            transitionSlotIndex = fromSlot;
+            transitionAnimator = ValueAnimator.ofFloat(startProgress, 1f);
+            transitionAnimator.setDuration(Math.max(140L, Math.round(320f * (1f - startProgress))));
+            transitionAnimator.setInterpolator(transitionInterpolator);
+            transitionAnimator.addUpdateListener(anim -> {
+                transitionProgress = (float) anim.getAnimatedValue();
+                invalidate();
+            });
+            transitionAnimator.addListener(new AnimatorListenerAdapter() {
+                @Override
+                public void onAnimationEnd(Animator animation) {
+                    transitionAnimator = null;
+                    transitionProgress = 1f;
+                    invalidate();
+                }
+            });
+            transitionAnimator.start();
+        }
+
+        void animateToCollapsed(int toSlot, Runnable onFinished) {
+            if (collapsing && transitionSlotIndex == toSlot && transitionAnimator != null && transitionAnimator.isRunning()) {
+                return;
+            }
+            float startProgress = transitionAnimator != null && transitionAnimator.isRunning() ? transitionProgress : 1f;
+            cancelTransition();
+            collapsing = true;
+            transitionSlotIndex = toSlot;
+            transitionAnimator = ValueAnimator.ofFloat(startProgress, 0f);
+            transitionAnimator.setDuration(Math.max(120L, Math.round(260f * startProgress)));
+            transitionAnimator.setInterpolator(transitionInterpolator);
+            transitionAnimator.addUpdateListener(anim -> {
+                transitionProgress = (float) anim.getAnimatedValue();
+                invalidate();
+            });
+            transitionAnimator.addListener(new AnimatorListenerAdapter() {
+                private boolean cancelled = false;
+
+                @Override
+                public void onAnimationCancel(Animator animation) {
+                    cancelled = true;
+                    collapsing = false;
+                }
+
+                @Override
+                public void onAnimationEnd(Animator animation) {
+                    transitionAnimator = null;
+                    collapsing = false;
+                    if (!cancelled && onFinished != null) onFinished.run();
+                }
+            });
+            transitionAnimator.start();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            int w = getWidth();
+            int h = getHeight();
+            if (w <= 0 || h <= 0) return;
+
+            if (animating) {
+                long elapsed = SystemClock.uptimeMillis() - animStartTime;
+                float t = Math.min(1f, elapsed / 180f);
+                float eased = interpolator.getInterpolation(t);
+                currentFraction = animStartFraction + (animTargetFraction - animStartFraction) * eased;
+                if (t >= 1f) {
+                    currentFraction = animTargetFraction;
+                    animating = false;
+                } else {
+                    postInvalidateOnAnimation();
+                }
+            }
+
+            float p = transitionProgress;
+            float unit = w / 5f;
+            float quad = w / 4f;
+            float pad = 0f;
+            float contentAlpha = dimmed ? DISABLED_ALPHA : 1f;
+            int unselBaseAlpha = Color.alpha(unselectedColor);
+            float iconCenterY = cachedIconCenterY > 0f ? cachedIconCenterY : h * 0.36f;
+            float textCenterY = cachedTextCenterY > 0f ? cachedTextCenterY : h * 0.77f;
+
+            // Off icon + label (4-slot position 0 -> fades out as slider expands)
+            float offFade = Math.max(0f, Math.min(1f, 1f - p * 2.2f));
+            if (offFade > 0.01f && offIcon != null) {
+                int offAlpha = Math.round(unselBaseAlpha * contentAlpha * offFade);
+                int offColor = (unselectedColor & 0x00FFFFFF) | (offAlpha << 24);
+                int offSize = Math.round(iconSizePx * (0.78f + 0.22f * offFade));
+                float offX = toPhysicalX(quad * 0.5f);
+                drawCenteredIcon(canvas, offIcon, offX, iconCenterY, offSize, offColor);
+                drawCenteredLabel(canvas, offLabel, offX, textCenterY, offColor);
+            }
+
+            // Left: Transparency icon + label (lerp from 4-slot index 1 to 1:3:1 left)
+            float transLogicalX = quad * 1.5f + (unit * 0.5f - quad * 1.5f) * p;
+            float transX = toPhysicalX(transLogicalX);
+            int unselAlpha = Math.round(unselBaseAlpha * contentAlpha);
+            int unselWithAlpha = (unselectedColor & 0x00FFFFFF) | (unselAlpha << 24);
+            drawCenteredIcon(canvas, transparencyIcon, transX, iconCenterY, iconSizePx, unselWithAlpha);
+            drawCenteredLabel(canvas, transparencyLabel, transX, textCenterY, unselWithAlpha);
+
+            // Adaptive unselected icon + label (4-slot position 2 during normal mode slotSwitching)
+            if (slotSwitching && p <= 0.01f) {
+                float adpX = toPhysicalX(quad * 2.5f);
+                drawCenteredIcon(canvas, adaptiveIcon, adpX, iconCenterY, iconSizePx, unselWithAlpha);
+                drawCenteredLabel(canvas, adaptiveLabel, adpX, textCenterY, unselWithAlpha);
+            }
+
+            // Right: ANC icon + label (lerp from 4-slot index 3 to 1:3:1 right)
+            float ancLogicalX = quad * 3.5f + (unit * 4.5f - quad * 3.5f) * p;
+            float ancX = toPhysicalX(ancLogicalX);
+            drawCenteredIcon(canvas, ancIcon, ancX, iconCenterY, iconSizePx, unselWithAlpha);
+            drawCenteredLabel(canvas, ancLabel, ancX, textCenterY, unselWithAlpha);
+
+            // Middle 3x: Adaptive slider slot (expands from adaptive slot [2*quad, 3*quad] to [unit, 4*unit])
+            if (p > 0.01f) {
+                float slotLogStart = quad * 2f + (unit - quad * 2f) * p;
+                float slotLogEnd = quad * 3f + (unit * 4f - quad * 3f) * p;
+                float pStart = toPhysicalX(slotLogStart);
+                float pEnd = toPhysicalX(slotLogEnd);
+                float slotLeft = Math.min(pStart, pEnd) + pad;
+                float slotRight = Math.max(pStart, pEnd) - pad;
+                float slotTop = pad;
+                float slotBottom = h - pad;
+                float radius = (slotBottom - slotTop) * 0.5f;
+                slotRect.set(slotLeft, slotTop, slotRight, slotBottom);
+                slotPaint.setColor((unselectedColor & 0x00FFFFFF) | (Math.round(28 * contentAlpha * p) << 24));
+                canvas.drawRoundRect(slotRect, radius, radius, slotPaint);
+
+                float dotFade = Math.max(0f, Math.min(1f, (p - 0.35f) / 0.65f));
+                if (dotFade > 0.01f) {
+                    dotPaint.setColor((unselectedColor & 0x00FFFFFF) | (Math.round(90 * contentAlpha * dotFade) << 24));
+                    float dotRadius = 2.5f * density;
+                    for (float detent : new float[] {0f, 0.5f, 1f}) {
+                        float dotX = toPhysicalX(unit * (1.5f + 2f * detent));
+                        canvas.drawCircle(dotX, h * 0.5f, dotRadius, dotPaint);
+                    }
+                }
+            }
+
+            // Thumb (always visible in adaptive mode or during slot switching)
+            {
+                float displayFrac = dragging ? dragFraction : (strength >= 0 ? currentFraction : 0.5f);
+                float slotFloat = slotSwitching ? thumbSlotPos : (float) transitionSlotIndex;
+                float startLogicalX = quad * (slotFloat + 0.5f);
+                float endLogicalX = unit * (1.5f + 2f * displayFrac);
+                float thumbCenterX = toPhysicalX(startLogicalX + (endLogicalX - startLogicalX) * p);
+                float quadHalfW = Math.max(1f, quad * 0.5f);
+                float unitHalfW = Math.max(1f, unit * 0.5f);
+                float thumbHalfW = quadHalfW + (unitHalfW - quadHalfW) * p;
+                float thumbHalfH = Math.max(1f, h * 0.5f);
+                float tLeft = thumbCenterX - thumbHalfW;
+                float tTop = h * 0.5f - thumbHalfH;
+                float tRight = thumbCenterX + thumbHalfW;
+                float tBottom = h * 0.5f + thumbHalfH;
+
+                if (selectedThumbBg != null) {
+                    selectedThumbBg.setBounds(Math.round(tLeft), Math.round(tTop), Math.round(tRight), Math.round(tBottom));
+                    selectedThumbBg.setAlpha(Math.round(255 * contentAlpha));
+                    selectedThumbBg.draw(canvas);
+                } else {
+                    thumbRect.set(tLeft, tTop, tRight, tBottom);
+                    fallbackThumbPaint.setAlpha(Math.round(240 * contentAlpha));
+                    canvas.drawRoundRect(thumbRect, thumbHalfH, thumbHalfH, fallbackThumbPaint);
+                }
+
+                int selAlpha = Math.round(Color.alpha(selectedColor) * contentAlpha);
+                int selWithAlpha = (selectedColor & 0x00FFFFFF) | (selAlpha << 24);
+                if (slotSwitching && p <= 0.01f) {
+                    canvas.save();
+                    canvas.clipRect(tLeft, tTop, tRight, tBottom);
+                    drawCenteredIcon(canvas, offIcon, toPhysicalX(quad * 0.5f), iconCenterY, iconSizePx, selWithAlpha);
+                    drawCenteredLabel(canvas, offLabel, toPhysicalX(quad * 0.5f), textCenterY, selWithAlpha);
+                    drawCenteredIcon(canvas, transparencyIcon, toPhysicalX(quad * 1.5f), iconCenterY, iconSizePx, selWithAlpha);
+                    drawCenteredLabel(canvas, transparencyLabel, toPhysicalX(quad * 1.5f), textCenterY, selWithAlpha);
+                    drawCenteredIcon(canvas, adaptiveIcon, toPhysicalX(quad * 2.5f), iconCenterY, iconSizePx, selWithAlpha);
+                    drawCenteredLabel(canvas, adaptiveLabel, toPhysicalX(quad * 2.5f), textCenterY, selWithAlpha);
+                    drawCenteredIcon(canvas, ancIcon, toPhysicalX(quad * 3.5f), iconCenterY, iconSizePx, selWithAlpha);
+                    drawCenteredLabel(canvas, ancLabel, toPhysicalX(quad * 3.5f), textCenterY, selWithAlpha);
+                    canvas.restore();
+                } else {
+                    Drawable thumbIcon = adaptiveIcon;
+                    String thumbLabel = adaptiveLabel;
+                    if (p < 0.35f && transitionSlotIndex != 2) {
+                        thumbIcon = switch (transitionSlotIndex) {
+                            case 0 -> offIcon;
+                            case 1 -> transparencyIcon;
+                            case 3 -> ancIcon;
+                            default -> adaptiveIcon;
+                        };
+                        thumbLabel = switch (transitionSlotIndex) {
+                            case 0 -> offLabel;
+                            case 1 -> transparencyLabel;
+                            case 3 -> ancLabel;
+                            default -> adaptiveLabel;
+                        };
+                    }
+                    drawCenteredIcon(canvas, thumbIcon, thumbCenterX, iconCenterY, iconSizePx, selWithAlpha);
+                    drawCenteredLabel(canvas, thumbLabel, thumbCenterX, textCenterY, selWithAlpha);
+                }
+            }
+        }
+
+        private void drawCenteredLabel(Canvas canvas, String text, float cx, float cy, int color) {
+            if (text == null || text.isEmpty()) return;
+            labelPaint.setColor(color);
+            Paint.FontMetrics fm = labelPaint.getFontMetrics();
+            float baseline = cy - (fm.ascent + fm.descent) * 0.5f;
+            canvas.drawText(text, cx, baseline, labelPaint);
+        }
+
+        private static void drawCenteredIcon(Canvas canvas, Drawable drawable, float cx, float cy, int size, int tintColor) {
+            if (drawable == null) return;
+            int half = size / 2;
+            drawable.setBounds(Math.round(cx - half), Math.round(cy - half), Math.round(cx + half), Math.round(cy + half));
+            drawable.setTint(tintColor);
+            drawable.draw(canvas);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent event) {
+            float x = event.getX();
+            float logical = toLogicalX(x);
+            if (slotSwitching) {
+                if (event.getActionMasked() == MotionEvent.ACTION_UP && modeEnabled && getWidth() > 0) {
+                    int slot = Math.max(0, Math.min(3, (int) (logical / (getWidth() / 4f))));
+                    int targetMode = switch (slot) { case 0 -> 1; case 1 -> 3; case 2 -> 4; default -> 2; };
+                    requestMode(panel, this, targetMode);
+                }
+                return true;
+            }
+            float unit = unitWidth();
+
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN -> {
+                    if (logical < unit) {
+                        if (!modeEnabled) return false;
+                        pressedZone = ZONE_TRANSPARENCY;
+                        return true;
+                    }
+                    if (logical > unit * 4f) {
+                        if (!modeEnabled) return false;
+                        pressedZone = ZONE_ANC;
+                        return true;
+                    }
+                    if (!sliderEnabled) return false;
+                    pressedZone = ZONE_SLIDER;
+                    downX = x;
+                    dragging = false;
+                    dragFraction = fractionAt(x);
+                    lastDetentHaptic = detentAt(Math.round(dragFraction * 100f));
+                    ViewParent parent = getParent();
+                    if (parent != null) parent.requestDisallowInterceptTouchEvent(true);
+                    invalidate();
+                    return true;
+                }
+                case MotionEvent.ACTION_MOVE -> {
+                    if (pressedZone != ZONE_SLIDER) return pressedZone != ZONE_NONE;
+                    if (!dragging && Math.abs(x - downX) > touchSlop) {
+                        dragging = true;
+                    }
+                    dragFraction = fractionAt(x);
+                    int val = Math.round(dragFraction * 100f);
+                    int detent = detentAt(val);
+                    if (detent >= 0 && detent != lastDetentHaptic) {
+                        lastDetentHaptic = detent;
+                        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                    } else if (detent < 0) {
+                        lastDetentHaptic = -1;
+                    }
+                    invalidate();
+                    return true;
+                }
+                case MotionEvent.ACTION_UP -> {
+                    int zone = pressedZone;
+                    boolean wasDragging = dragging;
+                    pressedZone = ZONE_NONE;
+                    dragging = false;
+                    ViewParent parent = getParent();
+                    if (parent != null) parent.requestDisallowInterceptTouchEvent(false);
+
+                    if (zone == ZONE_TRANSPARENCY && logical < unit && modeEnabled) {
+                        requestMode(panel, this, 3);
+                    } else if (zone == ZONE_ANC && logical > unit * 4f && modeEnabled) {
+                        requestMode(panel, this, 2);
+                    } else if (zone == ZONE_SLIDER && sliderEnabled) {
+                        float frac = wasDragging ? dragFraction : fractionAt(x);
+                        int target = Math.max(0, Math.min(100, Math.round(frac * 100f)));
+                        animStartFraction = frac;
+                        animTargetFraction = target / 100f;
+                        currentFraction = animTargetFraction;
+                        animating = false;
+                        performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
+                        requestAdaptive(panel, this, target);
+                    }
+                    invalidate();
+                    return zone != ZONE_NONE;
+                }
+                case MotionEvent.ACTION_CANCEL -> {
+                    pressedZone = ZONE_NONE;
+                    dragging = false;
+                    ViewParent parent = getParent();
+                    if (parent != null) parent.requestDisallowInterceptTouchEvent(false);
+                    invalidate();
+                    return true;
+                }
+            }
+            return super.onTouchEvent(event);
+        }
+
+        private static int detentAt(int value) {
+            if (value <= 3) return 0;
+            if (value >= 97) return 100;
+            if (Math.abs(value - 50) <= 3) return 50;
+            return -1;
         }
     }
 }
