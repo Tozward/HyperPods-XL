@@ -100,6 +100,7 @@ final class NativeControlPanelAdapter {
         final WeakReference<ViewGroup> card;
         final WeakReference<View> adaptive;
         final List<WeakReference<View>> nativeOrder = new ArrayList<>();
+        final View.OnClickListener[] originalListeners = new View.OnClickListener[4];
         String address;
         long lastRequest;
         int lastMode;
@@ -514,6 +515,9 @@ final class NativeControlPanelAdapter {
             for (int i = 0; i < panel.nativeOrder.size(); i++) {
                 View item = panel.nativeOrder.get(i).get();
                 if (item == null) continue;
+                if (i < panel.originalListeners.length && item != adaptive) {
+                    panel.originalListeners[i] = readOnClickListener(item);
+                }
                 int itemMode = modeForNativeIndex(i);
                 item.setOnClickListener(clicked -> requestMode(endpoint, clicked, itemMode));
             }
@@ -734,6 +738,12 @@ final class NativeControlPanelAdapter {
                 ViewGroup card = entry.getKey();
                 Panel panel = entry.getValue();
                 View adaptive = panel.adaptive.get();
+                for (int i = 0; i < panel.nativeOrder.size(); i++) {
+                    View item = panel.nativeOrder.get(i).get();
+                    if (item == null || item == adaptive) continue;
+                    View.OnClickListener orig = i < panel.originalListeners.length ? panel.originalListeners[i] : null;
+                    item.setOnClickListener(orig);
+                }
                 if (adaptive == null) continue;
                 adaptive.setOnClickListener(null);
                 panel.arrange(card, false);
@@ -750,6 +760,20 @@ final class NativeControlPanelAdapter {
         }
         synergyStates.clear();
         details.clear();
+    }
+
+    private static View.OnClickListener readOnClickListener(View view) {
+        try {
+            java.lang.reflect.Method getInfo = View.class.getDeclaredMethod("getListenerInfo");
+            getInfo.setAccessible(true);
+            Object info = getInfo.invoke(view);
+            if (info == null) return null;
+            Field field = info.getClass().getDeclaredField("mOnClickListener");
+            field.setAccessible(true);
+            return (View.OnClickListener) field.get(info);
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     private View enclosingDetail(View view) {

@@ -109,7 +109,7 @@ final class HostControlSession {
     private LoudSoundRequest loudSoundRequest;
     private int[] equalizer;
     private List<Battery> batteries = Collections.emptyList();
-    private String address = "";
+    private volatile String address = "";
     private String model = "";
     private String name = "";
     private String firmware = "";
@@ -150,28 +150,28 @@ final class HostControlSession {
                 synchronized (stateLock) {
                     pendingIds.add(command.getId());
                 }
-                listener.onStateChanged();
+                ioHandler.post(listener::onStateChanged);
             }
 
             @Override public void completed(ControlCommands.Command command) {
                 synchronized (stateLock) {
                     pendingIds.remove(command.getId());
                 }
-                listener.onStateChanged();
+                ioHandler.post(listener::onStateChanged);
             }
 
             @Override public void adaptiveSent() {
                 synchronized (stateLock) {
                     pendingIds.remove(ControlCommands.ADAPTIVE);
                 }
-                listener.onStateChanged();
+                ioHandler.post(listener::onStateChanged);
             }
 
             @Override public void adaptiveRevoked() {
                 synchronized (stateLock) {
                     pendingIds.remove(ControlCommands.ADAPTIVE);
                 }
-                listener.onStateChanged();
+                ioHandler.post(listener::onStateChanged);
             }
         }
     );
@@ -372,23 +372,25 @@ final class HostControlSession {
         return true;
     }
 
+    private void handleNativeConnected(long session, String targetAddress) {
+        if (closed || !matchesBound(targetAddress)) return;
+        closeDirectSocket();
+        nativeAttached = true;
+        nativeSession = session;
+        nativeReopening = false;
+        boolean wasReadback = markOpened();
+        initializeNativeReports();
+        if (!wasReadback) {
+            ioHandler.postDelayed(() -> {
+                if (closed || !nativeAttached || nativeSession != session) return;
+                if (!hasNonModeControls()) restartNativeSettings(session);
+            }, ControlCommands.READBACK_AFTER_MS);
+        }
+    }
+
     void onNativeConnected(long session, String targetAddress) {
         if (closed || !matchesBound(targetAddress)) return;
-        ioHandler.post(() -> {
-            if (closed || !matchesBound(targetAddress)) return;
-            closeDirectSocket();
-            nativeAttached = true;
-            nativeSession = session;
-            nativeReopening = false;
-            boolean wasReadback = markOpened();
-            initializeNativeReports();
-            if (!wasReadback) {
-                ioHandler.postDelayed(() -> {
-                    if (closed || !nativeAttached || nativeSession != session) return;
-                    if (!hasNonModeControls()) restartNativeSettings(session);
-                }, ControlCommands.READBACK_AFTER_MS);
-            }
-        });
+        ioHandler.post(() -> handleNativeConnected(session, targetAddress));
     }
 
     void onNativePacket(long session, String targetAddress, byte[] packet) {
@@ -403,7 +405,7 @@ final class HostControlSession {
         ioHandler.post(() -> {
             if (closed || !matchesBound(targetAddress)) return;
             if (!nativeAttached || nativeSession != session) {
-                onNativeConnected(session, targetAddress);
+                handleNativeConnected(session, targetAddress);
             }
             handlePacket(packet, session);
         });
@@ -1088,9 +1090,10 @@ final class HostControlSession {
         if (event instanceof Event.Control ctrl) {
             int id = ctrl.getId();
             int[] values = toArray(ctrl.getValue());
+            boolean endedReadback = commands.endsReadback(id, session);
             synchronized (stateLock) {
                 controls.put(id, values);
-                if (commands.endsReadback(id, session)) refreshUntil = 0L;
+                if (endedReadback) refreshUntil = 0L;
                 if (id == 0x0d && values.length > 0 && values[0] >= 1 && values[0] <= 4 && !address.isEmpty()) {
                     hostStorage.edit().putInt("cached_anc_" + address, values[0]).apply();
                 } else if (id == 0x34 && values.length > 0 && values[0] >= 1 && values[0] <= 2 && !address.isEmpty()) {
@@ -1260,8 +1263,12 @@ final class HostControlSession {
                     if (loudSoundRequest != this || !canUseLoudSoundLocked()) return;
                 }
                 value = attBearer.exchangeLoudSound(deviceAddress, target,
-                    (adapter, addr) -> createL2capSocket(adapter, adapter.getRemoteDevice(addr),
-                        LoudSoundReduction.PSM, new UUID(0, 0)));
+                    (adapter, addr) -> {
+                        BluetoothSocket created = createL2capSocket(adapter, adapter.getRemoteDevice(addr),
+                            LoudSoundReduction.PSM, new UUID(0, 0));
+                        this.socket = created;
+                        return created;
+                    });
             } catch (IOException | RuntimeException error) {
                 DiagnosticLog.w(TAG, "Loud Sound Reduction ATT exchange failed", error);
             } finally {

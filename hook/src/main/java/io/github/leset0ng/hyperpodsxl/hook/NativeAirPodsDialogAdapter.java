@@ -213,6 +213,7 @@ final class NativeAirPodsDialogAdapter {
         // profile connection using ProximityPreConnectPolicy so remote streams and stealth pre-warm
         // are never bypassed.
         module.hook(pair).intercept(chain->{
+            if(!ReloadLifecycle.isActive())return chain.proceed();
             Intent request=request(chain.getThisObject(),preferences);
             if(request==null){
                 try {

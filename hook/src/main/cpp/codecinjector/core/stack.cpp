@@ -14,6 +14,7 @@
 #include <sys/system_properties.h>
 #include <unistd.h>
 #include <atomic>
+#include <mutex>
 
 #include "elf_symbols.h"
 #include "registration.h"
@@ -52,7 +53,6 @@ IsSupported is_supported;
 unsigned int supports_logs;
 unsigned int factory_answer_logs;
 unsigned int vendor_logs;
-DolbyHalStage stage;
 std::atomic<bool> installed_hooks{false};
 std::atomic<uint64_t> target_address{0};
 thread_local bool peer_allows_eld = false;
@@ -110,7 +110,7 @@ void original_construct(void* object, int32_t index, bool source) {
 }
 void construct_base(void* object, const CodecPlugin& codec) {
     // libc++ short string holding the codec name.
-    struct ShortString { uint8_t bytes[24]; } name{};
+    struct alignas(void*) ShortString { uint8_t bytes[24]; } name{};
     const size_t length = strnlen(codec.name, sizeof(name.bytes) - 2);
     name.bytes[0] = static_cast<uint8_t>(length * 2);
     memcpy(name.bytes + 1, codec.name, length);
@@ -138,8 +138,8 @@ using SetupCodec = bool (*)(const void*);
 void* setup_codec_backup;
 void* start_session_backup;
 void* end_session_backup;
-uint32_t encoder_rate;       // rate reported by the last codec encoder init
-bool encoder_rate_pending;   // that init precedes the next setup_codec
+std::mutex session_mutex;
+std::atomic<uint32_t> pending_encoder_rate{0};
 uint32_t configured_rate;    // rate of the last setup_codec, 0 when not a registered codec
 uint32_t session_rate;       // rate the running HAL session was started with, 0 when unknown
 bool session_started;
@@ -147,31 +147,38 @@ bool session_registered;     // the running session was started for a registered
 
 void observe_start_session() {
     reinterpret_cast<SessionCall>(start_session_backup)();
+    std::lock_guard<std::mutex> lock(session_mutex);
     session_started = true;
     session_rate = configured_rate;
     session_registered = configured_rate != 0;
 }
 void observe_end_session() {
     reinterpret_cast<SessionCall>(end_session_backup)();
+    std::lock_guard<std::mutex> lock(session_mutex);
     session_started = false;
     session_rate = 0;
 }
 bool observe_setup_codec(const void* config) {
     bool result = reinterpret_cast<SetupCodec>(setup_codec_backup)(config);
-    configured_rate = encoder_rate_pending ? encoder_rate : 0;
-    encoder_rate_pending = false;
-    const bool registered = configured_rate != 0;
-    if (session_started && registered != session_registered) {
-        // Software <-> offload: start the session the new codec needs.
-        info("session_switch", session_registered, registered);
-        observe_end_session();
-        observe_start_session();
-    } else if (session_started && session_rate && configured_rate && session_rate != configured_rate) {
-        info("session_restart", static_cast<int>(session_rate), static_cast<int>(configured_rate));
+    if (!result) return false;
+    bool need_restart = false;
+    {
+        std::lock_guard<std::mutex> lock(session_mutex);
+        configured_rate = pending_encoder_rate.exchange(0, std::memory_order_acq_rel);
+        const bool registered = configured_rate != 0;
+        if (session_started && registered != session_registered) {
+            info("session_switch", session_registered, registered);
+            need_restart = true;
+        } else if (session_started && session_rate && configured_rate && session_rate != configured_rate) {
+            info("session_restart", static_cast<int>(session_rate), static_cast<int>(configured_rate));
+            need_restart = true;
+        }
+    }
+    if (need_restart) {
         observe_end_session();
         observe_start_session();
     }
-    return result;
+    return true;
 }
 
 int32_t system_index(const uint8_t* codec) {
@@ -332,8 +339,9 @@ void install_vendor_spoof(uintptr_t base) {
         info("vendor_di_unavailable", 0, 0);
         return;
     }
-    if (hook(target, reinterpret_cast<void*>(&observe_set_local_di_record), &di_record_backup) != 0 ||
-        !di_record_backup) {
+    const int hook_rc = hook(target, reinterpret_cast<void*>(&observe_set_local_di_record), &di_record_backup);
+    if (hook_rc != 0 || !di_record_backup) {
+        if (hook_rc == 0) unhook(target);
         info("vendor_di_hook_failed", 0, 0);
         return;
     }
@@ -362,7 +370,9 @@ void install_session_restart(uintptr_t base) {
                             reinterpret_cast<void*>(&observe_setup_codec)};
     void** backups[] = {&start_session_backup, &end_session_backup, &setup_codec_backup};
     for (size_t i = 0; i < kCount; ++i) {
-        if (hook(targets[i], replacements[i], backups[i]) != 0 || !*backups[i]) {
+        const int hook_rc = hook(targets[i], replacements[i], backups[i]);
+        if (hook_rc != 0 || !*backups[i]) {
+            if (hook_rc == 0) unhook(targets[i]);
             for (size_t j = 0; j < i; ++j) unhook(targets[j]);
             info("session_restart_hook_failed", static_cast<int>(i), 0);
             return;
@@ -390,7 +400,9 @@ size_t bind_codecs(const StackApi& stack) {
 // Resolves and hooks the Bluetooth JNI image once; runs synchronously when the image is loaded, so
 // the hooks are in place before JNI_OnLoad and the stack's codec initialization.
 void install() {
+    static std::mutex install_mutex;
     static bool attempted;
+    std::lock_guard<std::mutex> lock(install_mutex);
     if (attempted) return;
     Image image{};
     dl_iterate_phdr(find_image, &image);
@@ -520,11 +532,13 @@ void set_target(uint64_t address) {
     target_address.store(address, std::memory_order_release);
 }
 
-DolbyHalStage& spatial() { return stage; }
+DolbyHalStage& spatial() {
+    static auto* stage = new DolbyHalStage();
+    return *stage;
+}
 
 void note_encoder_rate(uint32_t rate) {
-    encoder_rate = rate;
-    encoder_rate_pending = true;
+    pending_encoder_rate.store(rate, std::memory_order_release);
 }
 
 }  // namespace port

@@ -59,6 +59,7 @@ class HubClient(
     @OptIn(ExperimentalCoroutinesApi::class)
     private val dispatcher=Dispatchers.IO.limitedParallelism(1)
     private val scope=CoroutineScope(SupervisorJob()+dispatcher)
+    private val binderLock = Any()
     @Volatile private var hub:IBinder?=null
     private var hubDeath:IBinder.DeathRecipient?=null
     private val callbackLock = Any()
@@ -66,8 +67,14 @@ class HubClient(
     @Volatile private var closed=false
     private var retry:Job?=null
     private var backoffMs=MIN_BACKOFF_MS
-    private val popupCredential=PendingIntent.getActivity(this.context,21,Intent(this.context,DeviceSettingsActivity::class.java)
-        .putExtra("device_address",DeviceRepository.state.value.address),PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+
+    private fun popupCredential(): PendingIntent = PendingIntent.getActivity(
+        context,
+        21,
+        Intent(context, DeviceSettingsActivity::class.java)
+            .putExtra("device_address", DeviceRepository.state.value.address),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
 
     /** Each host generation gets its own callback. */
     private fun callbackFor(binder: IBinder) = object:Binder() {
@@ -91,7 +98,14 @@ class HubClient(
 
     private fun handleHostMessage(msg: HubBundles.HostMessage) {
         when (msg.code()) {
-            HubWire.MSG_CONTROL_TIMEOUT -> DeviceRepository.message(R.string.setting_unconfirmed, msg.arg())
+            HubWire.MSG_CONTROL_TIMEOUT -> {
+                val raw = msg.arg()
+                val controlId = raw.removePrefix("0x").removePrefix("0X").toIntOrNull(16)
+                val label = controlId?.let { id ->
+                    Controls.all.firstOrNull { it.id == id }?.let { strings(it.titleRes) }
+                } ?: raw
+                DeviceRepository.message(R.string.setting_unconfirmed, label, control = controlId)
+            }
             HubWire.MSG_CONTROL_REJECTED -> DeviceRepository.message(R.string.setting_not_writable)
             HubWire.MSG_SPATIAL_CALIBRATED -> DeviceRepository.message(R.string.calibration_saved)
             HubWire.MSG_SPATIAL_RECENTERED -> DeviceRepository.message(R.string.recentered)
@@ -111,6 +125,7 @@ class HubClient(
     }
 
     suspend fun sendControlSync(id: Int, values: IntArray): Boolean = withContext(dispatcher) {
+        if (hub == null) connect()
         val binder = hub ?: handshake() ?: return@withContext false
         runCatching {
             transact(binder, HubWire.SET_CONTROL, HubBundles.SetControl(id, values).toBundle()).first == HubWire.OK
@@ -264,7 +279,9 @@ class HubClient(
     }
 
     fun close() {
-        closed=true
+        synchronized(binderLock) {
+            closed = true
+        }
         runCatching{context.unregisterReceiver(readyReceiver)}
         scope.cancel()
         drop()
@@ -280,7 +297,7 @@ class HubClient(
         val callback = callbackFor(binder)
         synchronized(callbackLock) { activeCallback = callback }
         val (status,reply)=runCatching{transact(binder,HubWire.HELLO,
-            HubBundles.Hello(HubWire.VERSION,callback,DeviceRepository.state.value.address,popupCredential,null).toBundle())}
+            HubBundles.Hello(HubWire.VERSION,callback,DeviceRepository.state.value.address,popupCredential(),null).toBundle())}
             .getOrElse{drop();scheduleRetry(text(R.string.hub_handshake_failed, it.javaClass.simpleName));return}
         when(status) {
             HubWire.OK -> Unit
@@ -294,7 +311,19 @@ class HubClient(
         }
         val recipient=IBinder.DeathRecipient{scope.launch{if(hub===binder){drop();connect()}}}
         if(runCatching{binder.linkToDeath(recipient,0)}.isFailure){drop();scheduleRetry(text(R.string.hub_exited));return}
-        hub=binder;hubDeath=recipient;backoffMs=MIN_BACKOFF_MS
+        val attached = synchronized(binderLock) {
+            if (closed) false else {
+                hub = binder
+                hubDeath = recipient
+                backoffMs = MIN_BACKOFF_MS
+                true
+            }
+        }
+        if (!attached) {
+            runCatching { binder.unlinkToDeath(recipient, 0) }
+            synchronized(callbackLock) { if (activeCallback === callback) activeCallback = null }
+            return
+        }
         DeviceRepository.update{it.copy(hubStatus=text(R.string.hub_connected))}
         DeviceRepository.hub(HubBundles.State.from(reply))
         DeviceRepository.log(strings(R.string.bluetooth_hub_connected))
@@ -332,6 +361,7 @@ class HubClient(
     private fun scheduleRetry(status: UiText) {
         if(closed)return
         DeviceRepository.update{it.copy(hubStatus=status)}
+        if (DeviceRepository.pagesVisible.value <= 0) return
         val wait=backoffMs
         backoffMs=(backoffMs*2).coerceAtMost(MAX_BACKOFF_MS)
         retry=scope.launch{
@@ -343,8 +373,14 @@ class HubClient(
     }
 
     private fun drop() {
-        val binder=hub;val recipient=hubDeath
-        hub=null;hubDeath=null
+        val binder: IBinder?
+        val recipient: IBinder.DeathRecipient?
+        synchronized(binderLock) {
+            binder = hub
+            recipient = hubDeath
+            hub = null
+            hubDeath = null
+        }
         synchronized(callbackLock) {
             activeCallback = null
         }

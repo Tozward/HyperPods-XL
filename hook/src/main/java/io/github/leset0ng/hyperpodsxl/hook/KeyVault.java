@@ -29,7 +29,7 @@ final class KeyVault {
     private final Map<String, byte[]> cache = new ConcurrentHashMap<>();
 
     KeyVault(Context host) {
-        preferences = host.createDeviceProtectedStorageContext().getSharedPreferences("hyperpods_hub", Context.MODE_PRIVATE);
+        preferences = host.createDeviceProtectedStorageContext().getSharedPreferences("hyperpods_hub_keys", Context.MODE_PRIVATE);
     }
 
     /** The address whose keys are kept; empty before the first push. */

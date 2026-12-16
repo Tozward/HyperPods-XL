@@ -54,8 +54,8 @@ object DiagnosticLogs {
     private val records = Channel<String>(256, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     private lateinit var store: RotatingLogStore
     @Volatile private var storageError: String? = null
-    private val hosts = listOf("com.android.settings", "com.xiaomi.bluetooth", "com.milink.service",
-        "com.miui.securitycenter", HubWire.SOUND_SETTINGS)
+    private val hosts = listOf("com.android.settings", "com.android.systemui", "com.android.bluetooth",
+        "com.xiaomi.bluetooth", "com.milink.service", "com.miui.securitycenter", HubWire.SOUND_SETTINGS)
     private val exportRunning = AtomicBoolean(false)
     private val mutableExportState = MutableStateFlow(LogExportState())
     val exportState = mutableExportState.asStateFlow()
@@ -160,12 +160,12 @@ object DiagnosticLogs {
     private suspend fun collectHosts(context: Context): Map<String, String> {
         val results = ConcurrentHashMap<String, String>()
         val accepting = AtomicBoolean(true)
-        val receiver = object : ResultReceiver(Handler(Looper.getMainLooper())) {
+        val receiver = object : ResultReceiver(null) {
             override fun onReceiveResult(resultCode: Int, resultData: Bundle?) {
                 if (!accepting.get() || resultCode != 1 || resultData == null) return
                 val process = resultData.getString("process") ?: return
                 if (process.length > 100 || !process.matches(Regex("[a-zA-Z0-9_.:-]+"))) return
-                if (HostReloadPolicy.hostFor(process) == null || results.size >= 8) return
+                if (HostReloadPolicy.hostFor(process) == null || results.size >= 16) return
                 val log = resultData.getString("log") ?: return
                 results[process] = LogRedactor.limitUtf8(LogRedactor.redact(log), DiagnosticLog.MAX_BYTES)
             }

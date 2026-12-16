@@ -8,6 +8,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import io.github.leset0ng.hyperpodsxl.BuildConfig
 import io.github.leset0ng.hyperpodsxl.R
 import io.github.leset0ng.hyperpodsxl.device.*
@@ -292,18 +294,20 @@ private fun EqualizerSettings(state: PodsState) {
     val confirmed = state.equalizer?.takeIf { it.size >= 4 } ?: return
     val busy = DeviceRepository.EQ_COMMAND in state.pending
     val enabled = SettingsCatalog.controlEnabled(state, DeviceRepository.EQ_COMMAND)
-    var draft by remember(confirmed, busy) { mutableStateOf(confirmed) }
     Section(strings(R.string.equalizer)) {
         ToggleRow(strings(R.string.custom_equalizer), "", confirmed[0] == 2, enabled) {
             DeviceRepository.setEqualizer(listOf(if (it) 2 else 1) + confirmed.drop(1))
         }
         if (confirmed[0] == 2) Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
             listOf(strings(R.string.eq_bass), strings(R.string.eq_mids), strings(R.string.eq_treble)).forEachIndexed { index, label ->
+                var bandDraft by remember(confirmed, busy, index) { mutableFloatStateOf(confirmed[index + 1].toFloat()) }
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(label, style = GlasmioTheme.textStyles.body)
-                    GlasmioSlider(draft[index + 1].toFloat(), { value -> draft = draft.toMutableList().also { it[index + 1] = value.toInt() } },
+                    GlasmioSlider(bandDraft, { bandDraft = it },
                         enabled = enabled, valueRange = 0f..100f,
-                        onValueChangeFinished = { DeviceRepository.setEqualizer(draft) })
+                        onValueChangeFinished = {
+                            DeviceRepository.setEqualizer(confirmed.toMutableList().also { it[index + 1] = bandDraft.toInt() })
+                        })
                 }
             }
         }
@@ -497,9 +501,11 @@ private fun LazyListScope.ConnectionSettings(state: PodsState, onConnect: () -> 
         }
     }
     item("multipointHelp") { SettingsFootnote(strings(R.string.smart_routing_footnote)) }
-    val candidates = if (state.address.isEmpty()) DeviceRepository.candidates() else emptyList()
-    if (candidates.size > 1) item("candidates") {
-        Section(strings(R.string.choose_airpods)) {
+    item("candidates") {
+        val candidates by produceState<List<android.bluetooth.BluetoothDevice>>(emptyList(), state.address) {
+            value = if (state.address.isEmpty()) withContext(Dispatchers.IO) { DeviceRepository.candidates() } else emptyList()
+        }
+        if (candidates.size > 1) Section(strings(R.string.choose_airpods)) {
             candidates.forEach { device ->
                 val name = try { device.name } catch (_: SecurityException) { null }
                 RowItem(name ?: "AirPods") { DeviceRepository.bind(device) }
@@ -536,7 +542,11 @@ private fun LazyListScope.AboutSettings(state: PodsState, navigate: (String) -> 
 private fun LazyListScope.LicenseSettings(strings: Strings) {
     for ((title, file) in listOf(strings(R.string.third_party_notices) to "NOTICES.md", strings(R.string.artwork_sources) to "ARTWORK-SOURCES.md", "GPL-3.0-or-later" to "GPL-3.0.txt", "Apache-2.0" to "Apache-2.0.txt")) {
         item(file) {
-            val content = remember(file) { DeviceRepository.app.assets.open("licenses/${file}").bufferedReader().use { it.readText() } }
+            val content by produceState("", file) {
+                value = withContext(Dispatchers.IO) {
+                    DeviceRepository.app.assets.open("licenses/${file}").bufferedReader().use { it.readText() }
+                }
+            }
             Section(title) { Text(content, style = GlasmioTheme.textStyles.footnote, modifier = Modifier.padding(16.dp)) }
         }
     }

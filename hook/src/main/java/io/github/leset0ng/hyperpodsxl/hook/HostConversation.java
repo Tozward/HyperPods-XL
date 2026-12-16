@@ -144,6 +144,11 @@ final class HostConversation {
                 lastCalibratedVolume = -1f;
                 policy.resetTunings();
                 release("control disconnected");
+                if (mediaPhase == MediaPhase.UNCONFIRMED) {
+                    mediaPhase = MediaPhase.IDLE;
+                    hostActive = false;
+                    updateStatusFromState();
+                }
                 return;
             }
             address = normalized;
@@ -444,7 +449,7 @@ final class HostConversation {
     }
 
     private void syncAccessoryPauseState() {
-        if (!connected || bridge == null || Integer.valueOf(1) != conversationSetting || localOffRequested) {
+        if (!connected || bridge == null || !Integer.valueOf(1).equals(conversationSetting) || localOffRequested) {
             return;
         }
         boolean shouldPause = micInUse;

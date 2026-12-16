@@ -80,6 +80,7 @@ android {
         targetSdk = 37
         versionCode = 102
         versionName = "1.1.2"
+        ndk { abiFilters += "arm64-v8a" }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21
@@ -138,32 +139,27 @@ dependencies {
 }
 
 /** Host-owned fonts are copied only into generated APK assets. */
+@CacheableTask
 abstract class GenerateHyperPodsFontAssets : DefaultTask() {
     @get:InputFile @get:Optional @get:PathSensitive(PathSensitivity.NONE)
     abstract val sourceFont: RegularFileProperty
-    @get:InputFile @get:Optional @get:PathSensitive(PathSensitivity.NONE)
-    abstract val sourceItalicFont: RegularFileProperty
     @get:OutputDirectory abstract val outputDirectory: DirectoryProperty
 
     @TaskAction fun generate() {
         val output = outputDirectory.get().asFile
         check(output.isDirectory || output.mkdirs()) { "Cannot create font output directory" }
-        for (name in listOf("sf_pro.ttf", "sf_pro_italic.ttf")) {
-            val previous = output.resolve(name)
-            check(!previous.exists() || previous.delete()) { "Cannot replace generated font $name" }
+        val previous = output.resolve("sf_pro.ttf")
+        check(!previous.exists() || previous.delete()) { "Cannot replace generated font sf_pro.ttf" }
+        val previousItalic = output.resolve("sf_pro_italic.ttf")
+        if (previousItalic.exists()) previousItalic.delete()
+        sourceFont.orNull?.asFile?.let { font ->
+            val signature = font.inputStream().use { it.readNBytes(4).toList() }
+            require(signature in listOf(
+                listOf<Byte>(0, 1, 0, 0), "OTTO".toByteArray().toList(),
+                "ttcf".toByteArray().toList(), "true".toByteArray().toList()
+            )) { "sf_pro.ttf must be an OpenType or TrueType font." }
+            font.copyTo(output.resolve("sf_pro.ttf"), overwrite = true)
         }
-        fun copy(source: RegularFileProperty, name: String) {
-            source.orNull?.asFile?.let { font ->
-                val signature = font.inputStream().use { it.readNBytes(4).toList() }
-                require(signature in listOf(
-                    listOf<Byte>(0, 1, 0, 0), "OTTO".toByteArray().toList(),
-                    "ttcf".toByteArray().toList(), "true".toByteArray().toList()
-                )) { "$name must be an OpenType or TrueType font." }
-                font.copyTo(output.resolve(name), overwrite = true)
-            }
-        }
-        copy(sourceFont, "sf_pro.ttf")
-        copy(sourceItalicFont, "sf_pro_italic.ttf")
     }
 }
 
@@ -173,13 +169,8 @@ val regularFontPath = providers.gradleProperty("glasmio.symbolFont")
     .orElse(providers.environmentVariable("HYPERPODS_SF_PRO"))
     .orElse(fontProperties.map { it.getProperty("glasmio.symbolFont", "") })
     .map { it.trim() }.filter { it.isNotEmpty() }
-val italicFontPath = providers.gradleProperty("glasmio.italicFont")
-    .orElse(providers.environmentVariable("HYPERPODS_SF_PRO_ITALIC"))
-    .orElse(fontProperties.map { it.getProperty("glasmio.italicFont", "") })
-    .map { it.trim() }.filter { it.isNotEmpty() }
 val generateHyperPodsFontAssets = tasks.register<GenerateHyperPodsFontAssets>("generateHyperPodsFontAssets") {
     sourceFont.set(layout.file(regularFontPath.map { File(it) }))
-    sourceItalicFont.set(layout.file(italicFontPath.map { File(it) }))
     outputDirectory.set(layout.buildDirectory.dir("generated/hyperpods-fonts/assets"))
 }
 androidComponents.onVariants { variant ->

@@ -218,7 +218,7 @@ final class ScanEngine {
         liveStartedAt = SystemClock.elapsedRealtime();
         try {
             scanner.startScan(Collections.singletonList(new ScanFilter.Builder().setManufacturerData(0x004c, pattern, mask).build()),
-                new ScanSettings.Builder().setScanMode(idle ? ScanSettings.SCAN_MODE_BALANCED : ScanSettings.SCAN_MODE_LOW_LATENCY)
+                new ScanSettings.Builder().setScanMode(idle ? ScanSettings.SCAN_MODE_LOW_POWER : ScanSettings.SCAN_MODE_LOW_LATENCY)
                     .setLegacy(true).setReportDelay(0).build(), callback);
             starts++;
         } catch (RuntimeException error) {

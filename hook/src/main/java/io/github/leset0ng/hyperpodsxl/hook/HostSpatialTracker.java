@@ -185,10 +185,10 @@ final class HostSpatialTracker {
     boolean isTrackingActive() { return forwarding; }
     boolean isCollecting() { return collecting; }
     boolean isCalibrationPreparing() { return calibrationPreparing; }
+    private volatile int cachedCalibrationProgress;
+
     int calibrationProgress() {
-        synchronized (motionLock) {
-            return customCalibrated && !calibrationMode ? 3 : calibration.getProgress();
-        }
+        return cachedCalibrationProgress;
     }
 
     void refresh() {
@@ -503,37 +503,47 @@ final class HostSpatialTracker {
     private void sampleCalibrationStep() {
         if (!calibrationMode || calibrationPreparing || forwarding) return;
         Quaternion sample;
+        boolean shouldNotify = false;
+        boolean finishedCalibration = false;
         synchronized (motionLock) {
             sample = latest;
             if (!active || sample == null || SystemClock.elapsedRealtime() - latestAt > 250L) return;
             if (!collecting) {
                 calibration.begin(sample);
                 collecting = true;
-                notifyChanged();
-                return;
-            }
-            if (!calibration.finish()) {
+                cachedCalibrationProgress = customCalibrated && !calibrationMode ? 3 : calibration.getProgress();
+                shouldNotify = true;
+            } else if (!calibration.finish()) {
                 collecting = false;
-                notifyChanged();
-                return;
-            }
-            collecting = false;
-            List<Double> replacement = calibration.matrix();
-            if (replacement != null) {
-                matrix = replacement;
-                customCalibrated = true;
-                persistCalibration(replacement);
-            } else if (calibration.getProgress() >= 3) {
-                calibration = new MotionCalibration();
-                notifyChanged();
-                return;
+                cachedCalibrationProgress = customCalibrated && !calibrationMode ? 3 : calibration.getProgress();
+                shouldNotify = true;
             } else {
-                notifyChanged();
-                return;
+                collecting = false;
+                List<Double> replacement = calibration.matrix();
+                if (replacement != null) {
+                    matrix = replacement;
+                    customCalibrated = true;
+                    persistCalibration(replacement);
+                    cachedCalibrationProgress = 3;
+                    finishedCalibration = true;
+                } else if (calibration.getProgress() >= 3) {
+                    calibration = new MotionCalibration();
+                    cachedCalibrationProgress = calibration.getProgress();
+                    shouldNotify = true;
+                } else {
+                    cachedCalibrationProgress = calibration.getProgress();
+                    shouldNotify = true;
+                }
             }
         }
-        stopMotion("Calibration saved");
-        bridge.onHostMessage(HubWire.MSG_SPATIAL_CALIBRATED, "");
+        if (shouldNotify) {
+            notifyChanged();
+            return;
+        }
+        if (finishedCalibration) {
+            stopMotion("Calibration saved");
+            bridge.onHostMessage(HubWire.MSG_SPATIAL_CALIBRATED, "");
+        }
     }
 
     private void cancelCalibration() {

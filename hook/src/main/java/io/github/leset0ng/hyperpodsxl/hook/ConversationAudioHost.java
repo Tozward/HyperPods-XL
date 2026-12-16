@@ -513,8 +513,9 @@ final class ConversationAudioHost {
             handler.postDelayed(() -> {
                 if (tracks.get(track.id) != track) return;
                 if (SystemClock.elapsedRealtime() >= track.expiresAt) {
-                    // Expiry is the independent fail-safe, not a positive recovery acknowledgement.
-                    // Keep the failed submission visible; a later same-ID replacement cannot stack it.
+                    // Expiry is the independent fail-safe: the finite VolumeShaper envelope has
+                    // already returned to unity, so drop the dead track rather than locking out future sessions.
+                    tracks.remove(track.id);
                     if (!active()) status = HookStrings.get(context, R.string.hook_restore_deadline_reached);
                 } else {
                     terminate(track);

@@ -69,7 +69,7 @@ final class SpatialHost extends Binder {
     private Method removeRoutingListener;
     private BluetoothProfile profile;
     private BluetoothProfile headsetProfile;
-    private String address = "";
+    private volatile String address = "";
     private String attempted = "";
     private boolean fixed;
     private boolean route;
@@ -90,7 +90,8 @@ final class SpatialHost extends Binder {
     private long lastAvrcpSent;
     private boolean pendingVolumeSync;
     private int volumeSyncEpoch;
-    private volatile int audioGateMode = SpatialWire.GATE_ALLOW;
+    private final java.util.concurrent.atomic.AtomicInteger audioGateMode =
+        new java.util.concurrent.atomic.AtomicInteger(SpatialWire.GATE_ALLOW);
     private boolean playbackActive;
     private int playbackScore = BluetoothAudioWire.SCORE_IDLE;
     private AudioManager.AudioPlaybackCallback playbackCallback;
@@ -316,7 +317,7 @@ final class SpatialHost extends Binder {
             BluetoothAudioNative.setEnabled(false);
             BluetoothAudioNative.setSystemSpatializer(false);
             stopTracking();
-            audioGateMode = SpatialWire.GATE_ALLOW;
+            audioGateMode.set(SpatialWire.GATE_ALLOW);
             cancelAvrcpVolumeSync();
             volumeRelinquished = false;
             avrcpReady = pendingVolumeSync = false;
@@ -393,10 +394,8 @@ final class SpatialHost extends Binder {
         boolean systemEnabled = legacy.isEnabled(system, device);
         String migrated = BluetoothAudioWire.LEGACY_SPATIAL_CLEARED + ":" + address;
         if (!preferences.getBoolean(migrated, false)) {
-            if (!preferences.edit().putBoolean(migrated, true)
-                    .putBoolean(BluetoothAudioWire.FIXED_PREFERENCE + ":" + address, systemEnabled).commit()) {
-                return false;
-            }
+            preferences.edit().putBoolean(migrated, true)
+                    .putBoolean(BluetoothAudioWire.FIXED_PREFERENCE + ":" + address, systemEnabled).apply();
             fixed = systemEnabled;
         }
         if (!systemSpatializerCapable && systemEnabled) {
@@ -451,9 +450,7 @@ final class SpatialHost extends Binder {
     }
 
     private boolean setFixed(boolean enabled) {
-        if (!preferences.edit().putBoolean(BluetoothAudioWire.FIXED_PREFERENCE + ":" + address, enabled).commit()) {
-            return false;
-        }
+        preferences.edit().putBoolean(BluetoothAudioWire.FIXED_PREFERENCE + ":" + address, enabled).apply();
         boolean changed = fixed != enabled;
         fixed = enabled;
         stopTracking();
@@ -615,9 +612,10 @@ final class SpatialHost extends Binder {
         }
         if (operation == SpatialWire.AUDIO_GATE) {
             int mode = request.getInt("mode", SpatialWire.GATE_ALLOW);
-            audioGateMode = (mode >= SpatialWire.GATE_ALLOW && mode <= SpatialWire.GATE_BLOCK_STEALTH_CONTROL)
+            int nextGate = (mode >= SpatialWire.GATE_ALLOW && mode <= SpatialWire.GATE_BLOCK_STEALTH_CONTROL)
                 ? mode : SpatialWire.GATE_ALLOW;
-            DiagnosticLog.i(TAG, "Updated Smart Routing audio gate mode=" + audioGateMode);
+            audioGateMode.set(nextGate);
+            DiagnosticLog.i(TAG, "Updated Smart Routing audio gate mode=" + nextGate);
             return status(true, 0);
         }
         if (operation != SpatialWire.QUERY) return status(false, R.string.hook_unknown_bridge_command);
@@ -669,9 +667,9 @@ final class SpatialHost extends Binder {
             return false;
         }
         if (connect) {
-            audioGateMode = SpatialWire.GATE_ALLOW;
+            audioGateMode.set(SpatialWire.GATE_ALLOW);
         } else {
-            audioGateMode = SpatialWire.GATE_BLOCK_YIELDED;
+            audioGateMode.set(SpatialWire.GATE_BLOCK_YIELDED);
         }
         boolean a2dpOk;
         boolean hfpOk;
@@ -697,18 +695,18 @@ final class SpatialHost extends Binder {
         return a2dpOk || hfpOk;
     }
 
-    synchronized boolean shouldBlockIncomingAudioProfile(BluetoothDevice device, boolean outgoing) {
-        if (closed || !ReloadLifecycle.isActive() || device == null || address.isEmpty()) return false;
-        if (!address.equalsIgnoreCase(device.getAddress())) return false;
+    boolean shouldBlockIncomingAudioProfile(BluetoothDevice device, boolean outgoing) {
+        String bound = address;
+        if (closed || !ReloadLifecycle.isActive() || device == null || bound.isEmpty()) return false;
+        if (!bound.equalsIgnoreCase(device.getAddress())) return false;
         if (Boolean.TRUE.equals(internalProfileAction.get())) return false;
-        int gate = audioGateMode;
+        int gate = audioGateMode.get();
         if (gate == SpatialWire.GATE_BLOCK_STEALTH_CONTROL) {
             DiagnosticLog.i(TAG, "Blocked profile admission during stealth AACP control (outgoing=" + outgoing + ")");
             return true;
         }
         if (outgoing) {
-            if (gate == SpatialWire.GATE_BLOCK_YIELDED) {
-                audioGateMode = SpatialWire.GATE_ALLOW;
+            if (audioGateMode.compareAndSet(SpatialWire.GATE_BLOCK_YIELDED, SpatialWire.GATE_ALLOW)) {
                 DiagnosticLog.i(TAG, "Cleared Smart Routing yield guard for outgoing profile connect");
             }
             return false;
@@ -718,11 +716,12 @@ final class SpatialHost extends Binder {
         return true;
     }
 
-    synchronized boolean shouldBlockExplicitProfileConnect(BluetoothDevice device) {
-        if (closed || !ReloadLifecycle.isActive() || device == null || address.isEmpty()) return false;
-        if (!address.equalsIgnoreCase(device.getAddress())) return false;
+    boolean shouldBlockExplicitProfileConnect(BluetoothDevice device) {
+        String bound = address;
+        if (closed || !ReloadLifecycle.isActive() || device == null || bound.isEmpty()) return false;
+        if (!bound.equalsIgnoreCase(device.getAddress())) return false;
         if (Boolean.TRUE.equals(internalProfileAction.get())) return false;
-        if (audioGateMode == SpatialWire.GATE_BLOCK_STEALTH_CONTROL) {
+        if (audioGateMode.get() == SpatialWire.GATE_BLOCK_STEALTH_CONTROL) {
             DiagnosticLog.i(TAG, "Blocked explicit profile connect during stealth AACP control");
             return true;
         }
@@ -780,7 +779,7 @@ final class SpatialHost extends Binder {
             }
         } else if (BluetoothDevice.ACTION_ACL_DISCONNECTED.equals(action) && matches) {
             volumeRelinquished = false;
-            audioGateMode = SpatialWire.GATE_ALLOW;
+            audioGateMode.set(SpatialWire.GATE_ALLOW);
             pendingVolumeSync = false;
             avrcpReady = false;
             cancelAvrcpVolumeSync();
@@ -802,7 +801,7 @@ final class SpatialHost extends Binder {
     private synchronized void performAvrcpVolumeSync(
             BluetoothDevice device, int epoch, int scheduledVolume, int retriesLeft) {
         if (closed || !ReloadLifecycle.isActive() || epoch != volumeSyncEpoch) return;
-        if (volumeRelinquished || audioGateMode != SpatialWire.GATE_ALLOW || !isBoundDeviceActive(device)) return;
+        if (volumeRelinquished || audioGateMode.get() != SpatialWire.GATE_ALLOW || !isBoundDeviceActive(device)) return;
         if (!hasMediaRoute() || audio.isStreamMute(AudioManager.STREAM_MUSIC)) {
             if (retriesLeft > 0) {
                 main.postDelayed(
@@ -845,7 +844,7 @@ final class SpatialHost extends Binder {
         if (volumeRelinquished || age < 0 || age >= AdaptiveVolumePolicy.TARGET_TTL_MS
                 || media < 0 || media > 100 || call < 0 || call > 100 || audio.isVolumeFixed()) return status(false, 0);
         boolean phone = HostAdaptiveVolume.isCallOutput(audio, address);
-        if (audioGateMode != SpatialWire.GATE_ALLOW || (!phone && (!isBoundDeviceActive(device) || !hasMediaRoute()))) {
+        if (audioGateMode.get() != SpatialWire.GATE_ALLOW || (!phone && (!isBoundDeviceActive(device) || !hasMediaRoute()))) {
             return retryVolume();
         }
         int stream = phone ? AudioManager.STREAM_VOICE_CALL : AudioManager.STREAM_MUSIC;

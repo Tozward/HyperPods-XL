@@ -18,6 +18,7 @@ file(GLOB_RECURSE AIDL_SOURCES CONFIGURE_DEPENDS "${AIDL}/src/*.cpp")
 add_library(effect_aidl_ndk STATIC ${AIDL_SOURCES})
 target_include_directories(effect_aidl_ndk SYSTEM PUBLIC "${AIDL}/include" "${AIDL}/binder_ndk_cpp")
 target_compile_features(effect_aidl_ndk PUBLIC cxx_std_20)
+target_compile_options(effect_aidl_ndk PRIVATE -fno-exceptions -fno-rtti -fvisibility-inlines-hidden -Os)
 set_target_properties(effect_aidl_ndk PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden)
 
 add_library(hyperpods_audio SHARED
@@ -40,5 +41,5 @@ target_compile_features(hyperpods_audio PRIVATE cxx_std_20)
 target_compile_options(hyperpods_audio PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti
     -fvisibility=hidden -fvisibility-inlines-hidden)
 target_link_options(hyperpods_audio PRIVATE "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/exports.map"
-    "-Wl,-z,max-page-size=16384")
+    "-Wl,-z,max-page-size=16384" "-Wl,--icf=safe")
 target_link_libraries(hyperpods_audio PRIVATE effect_aidl_ndk xz_embedded binder_ndk log dl)

@@ -20,13 +20,19 @@ final class DeviceCenterIconHook {
 
     private DeviceCenterIconHook() { }
 
+    private static final java.util.List<io.github.libxposed.api.XposedInterface.HookHandle> CLASS_LOAD_HANDLES =
+        new java.util.ArrayList<>();
+
     static void reset() {
         synchronized (INSTALLED) { INSTALLED.clear(); }
         synchronized (HOOKED_COMPANIONS) { HOOKED_COMPANIONS.clear(); }
+        unhookClassLoading();
     }
 
     static void install(XposedModule module, ClassLoader loader) throws Exception {
-        if (!INSTALLED.add(loader)) return;
+        synchronized (INSTALLED) {
+            if (!INSTALLED.add(loader)) return;
+        }
         TypefaceHolder.typeface = SystemUiHandleIconHook.symbolTypeface(module);
         if (TypefaceHolder.typeface == null) throw new IllegalStateException("SF Symbols font is unavailable");
         hookLoadedClass(module, loader);
@@ -48,6 +54,7 @@ final class DeviceCenterIconHook {
             method.setAccessible(true);
             module.hook(method).intercept(chain -> {
                 Object result = chain.proceed();
+                if (!ReloadLifecycle.isActive()) return result;
                 Object info = chain.getArg(0);
                 Object context = chain.getArg(1);
                 if (!(context instanceof Context host) || !isCameraHandle(info, host)) return result;
@@ -69,18 +76,33 @@ final class DeviceCenterIconHook {
         }
     }
 
+    private static void unhookClassLoading() {
+        synchronized (CLASS_LOAD_HANDLES) {
+            for (io.github.libxposed.api.XposedInterface.HookHandle handle : CLASS_LOAD_HANDLES) {
+                try { handle.unhook(); } catch (Throwable ignored) {}
+            }
+            CLASS_LOAD_HANDLES.clear();
+        }
+    }
+
     private static void hookClassLoadingMethod(XposedModule module, Method loadClass) {
-        module.hook(loadClass).intercept(chain -> {
+        io.github.libxposed.api.XposedInterface.HookHandle handle = module.hook(loadClass).intercept(chain -> {
             Object requested = chain.getArg(0);
             boolean interesting = requested instanceof String
                 && ((String) requested).contains("DeviceInfoWrapper");
             Object result = chain.proceed();
             if (interesting && result instanceof Class<?> loaded && COMPANION.equals(loaded.getName())) {
-                try { hookLoadedClass(module, loaded.getClassLoader()); }
+                try {
+                    hookLoadedClass(module, loaded.getClassLoader());
+                    unhookClassLoading();
+                }
                 catch (Throwable error) { DiagnosticLog.w(TAG, "Device Center delayed hook skipped", error); }
             }
             return result;
         });
+        synchronized (CLASS_LOAD_HANDLES) {
+            CLASS_LOAD_HANDLES.add(handle);
+        }
     }
 
     private static boolean isCameraHandle(Object info, Context host) {

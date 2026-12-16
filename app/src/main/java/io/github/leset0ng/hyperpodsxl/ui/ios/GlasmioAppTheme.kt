@@ -9,6 +9,7 @@ import android.graphics.fonts.FontStyle as NativeFontStyle
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Typography
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -126,7 +127,7 @@ fun GlasmioAppTheme(isDark: Boolean = isSystemInDarkTheme(), content: @Composabl
     }
     val loaded = assets
     if (loaded == null) {
-        Box(Modifier.background(if (isDark) Color.Black else Color(0xfff2f2f7)))
+        Box(Modifier.fillMaxSize().background(if (isDark) Color.Black else Color(0xfff2f2f7)))
     } else {
         GlasmioTheme(isDark = isDark, typography = loaded.typography, letterSpacing = .2.sp) {
             GlasmioIconProvider(symbolTypeface = loaded.symbolTypeface, content = content)

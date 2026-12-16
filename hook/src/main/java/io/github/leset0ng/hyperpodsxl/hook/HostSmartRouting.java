@@ -94,6 +94,7 @@ final class HostSmartRouting {
     private final Handler ioHandler;
 
     private final SmartRoutingPolicy policy = new SmartRoutingPolicy();
+    private volatile SmartRoutingSnapshot latestSnapshot = new SmartRoutingSnapshot();
     private final OnDemandRoutingPolicy wakePolicy;
     private final SmartRoutingYieldBanner yieldBanner = new SmartRoutingYieldBanner();
 
@@ -229,12 +230,16 @@ final class HostSmartRouting {
         return resolved;
     }
 
+    private void publishSnapshot() {
+        latestSnapshot = policy.snapshot(localBluetoothMac());
+    }
+
     boolean isYieldedToPeer() {
-        return policy.snapshot(localBluetoothMac()).getYieldedToPeer();
+        return latestSnapshot.getYieldedToPeer();
     }
 
     boolean isStandby() {
-        SmartRoutingSnapshot snap = policy.snapshot(localBluetoothMac());
+        SmartRoutingSnapshot snap = latestSnapshot;
         return snap.getYieldedToPeer() || snap.getAudioSourceIsRemote();
     }
 
@@ -243,7 +248,7 @@ final class HostSmartRouting {
     }
 
     int statusCode() {
-        SmartRoutingSnapshot snap = policy.snapshot(localBluetoothMac());
+        SmartRoutingSnapshot snap = latestSnapshot;
         if (snap.getYieldedToPeer()) return 2;
         if (snap.getOwnsConnection() != null && snap.getOwnsConnection()) return 1;
         return 0;
@@ -263,6 +268,7 @@ final class HostSmartRouting {
                 main.removeCallbacks(standbyRetireRunnable);
                 main.removeCallbacks(settleWakeRunnable);
                 policy.reset();
+                publishSnapshot();
                 ownsSeen = false;
                 peersSeen = false;
                 lastKnownOutOfEar = (wearCount == 0);
@@ -395,6 +401,7 @@ final class HostSmartRouting {
             if (!isActive()) return;
             String selfMac = localBluetoothMac();
             List<SmartRoutingAction> actions = policy.onConnectedDevices(selfMac, event, localDeviceName());
+            latestSnapshot = policy.snapshot(selfMac);
             DiagnosticLog.i(TAG, "SmartRouting peers=" + event.getDevices().size() + " actions=" + actions.size());
             peersSeen = true;
             bridge.onSmartRoutingStateChanged();
@@ -413,6 +420,7 @@ final class HostSmartRouting {
             String selfMac = localBluetoothMac();
             List<SmartRoutingAction> actions = policy.onControl(event);
             SmartRoutingSnapshot snap = policy.snapshot(selfMac);
+            latestSnapshot = snap;
             ownsSeen = true;
             long now = SystemClock.elapsedRealtime();
             if (Boolean.TRUE.equals(snap.getOwnsConnection())) {
@@ -449,6 +457,7 @@ final class HostSmartRouting {
                 + " mac=" + event.getMac() + " localAudio=" + localAudio
                 + " suppressYield=" + suppressYield + " actions=" + actions.size());
             SmartRoutingSnapshot snap = policy.snapshot(selfMac);
+            latestSnapshot = snap;
             if (snap.getYieldedToPeer()) {
                 synchronized (wakePolicy) { wakePolicy.onYielded(SystemClock.elapsedRealtime()); }
             }
@@ -472,6 +481,7 @@ final class HostSmartRouting {
                 + " localScore=" + hostAudioScore
                 + " actions=" + actions.size());
             SmartRoutingSnapshot snap = policy.snapshot(selfMac);
+            latestSnapshot = snap;
             if (snap.getYieldedToPeer()) {
                 synchronized (wakePolicy) { wakePolicy.onYielded(SystemClock.elapsedRealtime()); }
             }
@@ -528,6 +538,7 @@ final class HostSmartRouting {
             if (!manual && !reverse && !isReadyForAutoTakeOver()) return;
             List<SmartRoutingAction> actions = policy.requestTakeOver(
                 selfMac, manual, reverse, localAudio, hostAudioScore, localDeviceName());
+            latestSnapshot = policy.snapshot(selfMac);
             bridge.onSmartRoutingStateChanged();
             if (!actions.isEmpty()) {
                 synchronized (wakePolicy) { wakePolicy.onReclaimedOrAudioConnected(); }
@@ -618,6 +629,7 @@ final class HostSmartRouting {
         if (SystemClock.elapsedRealtime() < takeOverGraceUntil) return;
         String selfMac = localBluetoothMac();
         List<SmartRoutingAction> actions = policy.onLocalAudioConnected(selfMac);
+        latestSnapshot = policy.snapshot(selfMac);
         if (actions.isEmpty()) return;
         bridge.onSmartRoutingStateChanged();
         dispatch(actions);

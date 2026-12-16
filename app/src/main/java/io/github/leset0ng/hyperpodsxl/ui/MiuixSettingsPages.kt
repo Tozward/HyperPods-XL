@@ -18,6 +18,8 @@ import io.github.leset0ng.hyperpodsxl.i18n.currentAppLanguage
 import io.github.leset0ng.hyperpodsxl.i18n.rememberStrings
 import io.github.leset0ng.hyperpodsxl.i18n.setAppLanguage
 import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.*
 import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
 import top.yukonga.miuix.kmp.preference.RadioButtonLocation
@@ -374,10 +376,21 @@ private fun LazyListScope.connectionSettings(state: PodsState, onConnect: () -> 
         }
     }
     miuixFootnote("multipointHelp", "开启 VendorID 伪装后需关闭并重新打开蓝牙生效。全局修改 Vendor ID 可能影响部分小米蓝牙配件的识别。")
-    val candidates = if (state.address.isEmpty()) DeviceRepository.candidates() else emptyList()
-    if (candidates.size > 1) miuixGroupedItems("candidates", candidates, title = "选择 AirPods", itemKey = { it.address }) { device ->
-        val name = try { device.name } catch (_: SecurityException) { null }
-        RowItem(name ?: "AirPods") { DeviceRepository.bind(device) }
+    miuixItem("candidatesLoad") {
+        val candidates by produceState<List<android.bluetooth.BluetoothDevice>>(emptyList(), state.address) {
+            value = if (state.address.isEmpty()) withContext(Dispatchers.IO) { DeviceRepository.candidates() } else emptyList()
+        }
+        if (candidates.size > 1) {
+            Column(Modifier.fillMaxWidth()) {
+                Text("选择 AirPods", style = MiuixTheme.textStyles.footnote1, modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
+                SettingsCard {
+                    candidates.forEach { device ->
+                        val name = try { device.name } catch (_: SecurityException) { null }
+                        RowItem(name ?: "AirPods") { DeviceRepository.bind(device) }
+                    }
+                }
+            }
+        }
     }
     miuixFootnote("connectionHelp", "请先在系统蓝牙中配对连接 AirPods，并允许附近设备和后台运行权限。")
     if (state.running) miuixGroupedItems("stopService", listOf("stop")) {
@@ -398,7 +411,11 @@ private fun LazyListScope.licenseSettings() {
         "GPL-3.0-or-later" to "GPL-3.0.txt", "Apache-2.0" to "Apache-2.0.txt").forEach { (title, file) ->
         miuixHeader(file + ".title", title)
         miuixItem(file) {
-            val content = remember(file) { DeviceRepository.app.assets.open("licenses/$file").bufferedReader().use { it.readText() } }
+            val content by produceState("", file) {
+                value = withContext(Dispatchers.IO) {
+                    DeviceRepository.app.assets.open("licenses/$file").bufferedReader().use { it.readText() }
+                }
+            }
             SettingsCard { Text(content, style = MiuixTheme.textStyles.footnote1, modifier = Modifier.padding(24.dp)) }
         }
     }

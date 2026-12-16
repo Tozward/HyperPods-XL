@@ -2,6 +2,7 @@
 
 #include <elf.h>
 #include <fcntl.h>
+#include <mutex>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -79,9 +80,12 @@ size_t search(Bytes elf, uintptr_t load_bias, SymbolQuery* queries, size_t query
             const char* name = reinterpret_cast<const char*>(strings.data + symbol[s].st_name);
             size_t limit = strings.size - symbol[s].st_name;
             for (size_t q = 0; q < query_count; ++q) {
-                if (*queries[q].address || strncmp(name, queries[q].name, limit) != 0) continue;
+                if (*queries[q].address || strnlen(name, limit) >= limit ||
+                    strcmp(name, queries[q].name) != 0)
+                    continue;
                 *queries[q].address = reinterpret_cast<void*>(load_bias + symbol[s].st_value);
                 ++found;
+                if (found == query_count) return found;
             }
         }
     }
@@ -117,8 +121,11 @@ void* search_containing(Bytes elf, uintptr_t load_bias, const char* needle) {
 
 // Decompresses an xz stream; returns a malloc'd buffer or nullptr.
 uint8_t* unxz(Bytes input, size_t* output_size) {
-    xz_crc32_init();
-    xz_crc64_init();
+    static std::once_flag crc_once;
+    std::call_once(crc_once, [] {
+        xz_crc32_init();
+        xz_crc64_init();
+    });
     xz_dec* decoder = xz_dec_init(XZ_DYNALLOC, UINT32_C(1) << 26);
     if (!decoder) return nullptr;
     size_t capacity = input.size * 8 + 4096;

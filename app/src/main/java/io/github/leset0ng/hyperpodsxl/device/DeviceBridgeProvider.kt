@@ -12,6 +12,7 @@ import io.github.leset0ng.hyperpodsxl.protocol.ControlCommands
 import io.github.leset0ng.hyperpodsxl.wire.DeviceBridgeWire as Wire
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 
 class DeviceBridgeProvider : ContentProvider() {
     override fun onCreate(): Boolean = true
@@ -31,8 +32,9 @@ class DeviceBridgeProvider : ContentProvider() {
             when (method) {
                 Wire.GET_STATE -> snapshot(context)
                 Wire.SET_NOISE_MODE -> runBlocking(Dispatchers.IO) {
-                    if (!DeviceRepository.externalBridgeEnabled(context)) Wire.result(Wire.DISABLED)
-                    else setNoiseMode(context, arg?.toIntOrNull() ?: Wire.UNKNOWN)
+                    withTimeoutOrNull(1_500L) {
+                        setNoiseMode(context, arg?.toIntOrNull() ?: Wire.UNKNOWN)
+                    } ?: Wire.result(Wire.BUSY)
                 }
                 else -> Wire.result(Wire.UNKNOWN_METHOD)
             }
@@ -63,6 +65,8 @@ class DeviceBridgeProvider : ContentProvider() {
         val smartRouting = hubState?.smartRouting ?: (localState.vendorSpoof && localState.smartRouting)
         val canStealthWake = !noise.connected && smartRouting && address.isNotBlank() && mode in Wire.OFF..Wire.ADAPTIVE
         if (canStealthWake) {
+            if (noise.busy) return Wire.result(Wire.BUSY)
+            if (mode == Wire.OFF && !noise.offAllowed) return Wire.result(Wire.UNAVAILABLE)
             val values = ControlCommands.valuesForWrite(ControlCommands.MODE, mode, emptyList()).toIntArray()
             return Wire.result(if (DeviceRepository.sendBridgeControlSync(ControlCommands.MODE, values)) Wire.QUEUED else Wire.DISCONNECTED)
         }
@@ -102,6 +106,7 @@ private class BridgeNoiseState(
     val busy: Boolean,
     val mode: Int,
     val availableModes: IntArray,
+    val offAllowed: Boolean,
 ) {
     /** Null means the command can enter the host control queue. */
     fun requestStatus(requested: Int): String? = when {
@@ -119,7 +124,8 @@ private class BridgeNoiseState(
             val connected = ctrl?.connected ?: localState.connected
             val refreshUntil = ctrl?.refreshUntil ?: localState.controlRefreshUntil
             val pending = ctrl?.pendingIds?.toSet() ?: localState.pending
-            val busy = refreshUntil != 0L || ControlCommands.MODE in pending || ControlCommands.ADAPTIVE in pending
+            val busy = refreshUntil > android.os.SystemClock.elapsedRealtime() ||
+                ControlCommands.MODE in pending || ControlCommands.ADAPTIVE in pending
             val rawMode = ctrl?.control(ControlCommands.MODE, Wire.UNKNOWN)
                 ?: localState.controls[ControlCommands.MODE]?.firstOrNull() ?: Wire.UNKNOWN
             val mode = rawMode.takeIf { connected && it in Wire.OFF..Wire.ADAPTIVE } ?: Wire.UNKNOWN
@@ -128,7 +134,7 @@ private class BridgeNoiseState(
                 val first = if (offAllowed) Wire.OFF else Wire.NOISE_CANCELLATION
                 (first..Wire.ADAPTIVE).toList().toIntArray()
             }
-            return BridgeNoiseState(connected, busy, mode, availableModes)
+            return BridgeNoiseState(connected, busy, mode, availableModes, offAllowed)
         }
     }
 }

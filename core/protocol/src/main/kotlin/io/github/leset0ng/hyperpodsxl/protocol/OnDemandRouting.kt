@@ -186,7 +186,7 @@ class OnDemandRoutingPolicy(
         reverse: Boolean = false,
     ): Boolean {
         if (nextIntent == WakeIntent.PASSIVE) return false
-        if (manual || nextIntent == WakeIntent.AUDIO_TAKEOVER) {
+        if (manual || reverse) {
             backoffUntilMs = Long.MIN_VALUE / 2
             pageFailures = 0
         }
@@ -268,8 +268,10 @@ class OnDemandRoutingPolicy(
 
     fun onReclaimedOrAudioConnected() {
         yieldedAtMs = null
-        if (intent == WakeIntent.STEALTH_CONTROL) {
+        if (intent == WakeIntent.STEALTH_CONTROL || intent == WakeIntent.AUDIO_TAKEOVER) {
             intent = WakeIntent.PASSIVE
+            intentManual = false
+            intentReverse = false
         }
     }
 

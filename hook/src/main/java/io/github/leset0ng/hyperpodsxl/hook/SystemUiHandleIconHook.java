@@ -250,6 +250,7 @@ final class SystemUiHandleIconHook {
 
         @Override public void onReceive(Context context, Intent intent) {
             if (!ReloadLifecycle.isActive() || !HubWire.HEADSET_BATTERY.equals(intent.getAction())) return;
+            if (getSentFromUid() != android.os.Process.BLUETOOTH_UID) return;
             int next = intent.getBooleanExtra(HubWire.HEADSET_BATTERY_SHOW, true)
                 ? intent.getIntExtra(HubWire.HEADSET_BATTERY_COMPONENT, 0) : 0;
             if (next == headsetComponent) return;

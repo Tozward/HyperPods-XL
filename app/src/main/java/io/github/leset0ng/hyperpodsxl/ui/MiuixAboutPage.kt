@@ -113,7 +113,8 @@ internal fun MiuixAboutPage(
                                 Box(Modifier.fillMaxWidth().graphicsLayer {
                                     translationY = list.firstVisibleItemScrollOffset.toFloat()
                                 }) {
-                                    AboutHero(backgroundBackdrop, { progress })
+                                    val progressProvider = remember(list) { { progress } }
+                                    AboutHero(backgroundBackdrop, progressProvider)
                                 }
                                 Spacer(Modifier.height(126.dp))
                             }

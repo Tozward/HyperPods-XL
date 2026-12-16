@@ -39,7 +39,8 @@ final class AttBearerHost {
     private final Context context;
     private final Object lock = new Object();
     private final Object exchangeLock = new Object();
-    private final BlockingQueue<byte[]> responseQueue = new LinkedBlockingQueue<>();
+    private final BlockingQueue<byte[]> responseQueue = new LinkedBlockingQueue<>(16);
+    private volatile boolean exchangeActive;
 
     private int session;
     private boolean started;
@@ -97,6 +98,8 @@ final class AttBearerHost {
 
     private int exchangeOnSharedBearer(BluetoothSocket socket, Integer target) throws IOException {
         responseQueue.clear();
+        exchangeActive = true;
+        try {
         InputStream queueIn = new InputStream() {
             @Override public int read() throws IOException {
                 byte[] one = new byte[1];
@@ -130,6 +133,10 @@ final class AttBearerHost {
             }
         };
         return LoudSoundReduction.exchange(queueIn, syncOut, target);
+        } finally {
+            exchangeActive = false;
+            responseQueue.clear();
+        }
     }
 
     private int exchangeOnFallbackSocket(String deviceAddress, Integer target,
@@ -240,7 +247,7 @@ final class AttBearerHost {
                         out.write(reply);
                         out.flush();
                     }
-                } else if ((pdu[0] & 0xff) != 0x1b) {
+                } else if (exchangeActive && (pdu[0] & 0xff) != 0x1b) {
                     responseQueue.offer(pdu);
                 }
             }

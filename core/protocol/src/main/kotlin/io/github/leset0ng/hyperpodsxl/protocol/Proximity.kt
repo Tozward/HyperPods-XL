@@ -14,27 +14,39 @@ import javax.crypto.spec.SecretKeySpec
  * alias another entry.
  */
 internal object AesEcb {
-    private class Key(val bytes: ByteArray) {
-        override fun equals(other: Any?) = other is Key && bytes.contentEquals(other.bytes)
-        override fun hashCode() = bytes.contentHashCode()
+    internal class Entry(val key: ByteArray, val cipher: Cipher)
+
+    internal class Scratch {
+        val encryptors = ArrayList<Entry>(4)
+        val decryptors = ArrayList<Entry>(4)
+        val block16 = ByteArray(16)
+        val addr6 = ByteArray(6)
+        val revKey16 = ByteArray(16)
     }
 
-    private val encryptors = ThreadLocal.withInitial { HashMap<Key, Cipher>(4) }
-    private val decryptors = ThreadLocal.withInitial { HashMap<Key, Cipher>(4) }
+    private val local = ThreadLocal.withInitial { Scratch() }
 
     fun encrypt(key: ByteArray, input: ByteArray, offset: Int, length: Int): ByteArray =
-        cipher(encryptors.get(), Cipher.ENCRYPT_MODE, key).doFinal(input, offset, length)
+        cipher(local.get().encryptors, Cipher.ENCRYPT_MODE, key).doFinal(input, offset, length)
 
     fun decrypt(key: ByteArray, input: ByteArray, offset: Int, length: Int): ByteArray =
-        cipher(decryptors.get(), Cipher.DECRYPT_MODE, key).doFinal(input, offset, length)
+        cipher(local.get().decryptors, Cipher.DECRYPT_MODE, key).doFinal(input, offset, length)
 
-    private fun cipher(cache: HashMap<Key, Cipher>, mode: Int, key: ByteArray): Cipher {
-        val lookup = Key(key)
-        cache[lookup]?.let { return it }
+    internal fun scratch(): Scratch = local.get()
+
+    internal fun encryptInto(key: ByteArray, input: ByteArray, offset: Int, length: Int, out: ByteArray) {
+        cipher(local.get().encryptors, Cipher.ENCRYPT_MODE, key).doFinal(input, offset, length, out, 0)
+    }
+
+    private fun cipher(cache: ArrayList<Entry>, mode: Int, key: ByteArray): Cipher {
+        for (i in 0 until cache.size) {
+            val entry = cache[i]
+            if (entry.key.contentEquals(key)) return entry.cipher
+        }
         if (cache.size >= 8) cache.clear()
         val created = Cipher.getInstance("AES/ECB/NoPadding")
         created.init(mode, SecretKeySpec(key, "AES"))
-        cache[lookup] = created
+        cache.add(Entry(key.copyOf(), created))
         return created
     }
 }
@@ -101,22 +113,24 @@ object ProximityCodec {
 
     fun matchesIdentity(address: String, irk: ByteArray): Boolean {
         if (irk.size != 16) return false
-        // addr is in display order: A0..A5. The advertisement carries the hash in A3..A5
-        // and the prand in A0..A2 (with the random-address bit set in A0).
-        val addr = ByteArray(6)
+        val scratch = AesEcb.scratch()
+        val addr = scratch.addr6
         if (!parseMac(address, addr)) return false
         if ((addr[0].toInt() and 0xc0) != 0x40) return false
         // Reference algorithm: rpa = reverse(addr) = [A5,A4,A3,A2,A1,A0]; block[0..2] =
         // rpa[3..5] = [A2,A1,A0]; cipher input is reverse(block) = [0...0,A0,A1,A2]. The
         // reversed ciphertext truncated to 3 bytes must equal rpa[0..2] = [A5,A4,A3].
-        val input = ByteArray(16).also {
-            it[13] = addr[0]; it[14] = addr[1]; it[15] = addr[2]
+        val input = scratch.block16
+        input.fill(0, 0, 13)
+        input[13] = addr[0]; input[14] = addr[1]; input[15] = addr[2]
+        val reversedKey = scratch.revKey16
+        for (i in 0 until 16) reversedKey[i] = irk[15 - i]
+        try {
+            AesEcb.encryptInto(reversedKey, input, 0, 16, input)
+        } catch (_: Throwable) {
+            return false
         }
-        val reversedKey = ByteArray(16).also { k ->
-            for (i in 0 until 16) k[i] = irk[15 - i]
-        }
-        val encrypted = runCatching { AesEcb.encrypt(reversedKey, input, 0, 16) }.getOrNull() ?: return false
-        return encrypted[15] == addr[5] && encrypted[14] == addr[4] && encrypted[13] == addr[3]
+        return input[15] == addr[5] && input[14] == addr[4] && input[13] == addr[3]
     }
 
     fun decode(data: ByteArray, encryptionKey: ByteArray? = null): Proximity? {

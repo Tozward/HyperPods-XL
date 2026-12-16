@@ -184,7 +184,9 @@ object DeviceRepository {
             smartRouting = p.getBoolean("smartRouting", false),
             cachedControls = cached) }
         // The case advertises its status even with the lid closed, so readings are never restored from disk.
-        app.deleteSharedPreferences("battery_history")
+        if (File(app.applicationInfo.dataDir, "shared_prefs/battery_history.xml").exists()) {
+            app.deleteSharedPreferences("battery_history")
+        }
     }
     fun update(block: (PodsState) -> PodsState) { mutable.update(block) }
     fun message(value: String) = message(text(value))
@@ -554,6 +556,19 @@ object DeviceRepository {
             )
         }
         if(h.product>=0)product(h.product)
+        val boundAddr = state.value.address
+        if (boundAddr.isNotBlank() && h.address.equals(boundAddr, ignoreCase = true)) {
+            if (h.control.model.isNotBlank() || h.control.firmware.isNotBlank()) {
+                val cur = state.value
+                if (h.control.model != cur.model || h.control.firmware != cur.firmware) {
+                    rememberInformation(cur.name, h.control.model, h.control.firmware)
+                }
+            }
+            val anc = h.control.controls[0x0d]?.toList()
+            if (anc != null && anc != state.value.cachedControls[0x0d]) rememberControl(0x0d, anc)
+            val off = h.control.controls[0x34]?.toList()
+            if (off != null && off != state.value.cachedControls[0x34]) rememberControl(0x34, off)
+        }
         saveDiagnostics()
     }
     fun batterySummary():String = listOf(4 to strings(R.string.left),2 to strings(R.string.right),8 to strings(R.string.case_short)).joinToString(" · ") { (id,label) ->
@@ -620,14 +635,18 @@ object DeviceRepository {
         synchronized(diagnosticsWriter){pendingDiagnostics?.cancel(false);pendingDiagnostics=null}
         writeDiagnostics()
     }
-    @Synchronized private fun writeDiagnostics() {
-        diagnosticsDirty = false
-        runCatching {
-            val json=diagnosticSnapshot()
-            val file=android.util.AtomicFile(File(app.filesDir,"diagnostics.json"))
-            val output=file.startWrite()
-            try {output.write(json.toString(2).toByteArray());file.finishWrite(output)}
-            catch(error:Exception){file.failWrite(output);throw error}
+    private val diagnosticsWriteLock = Any()
+
+    private fun writeDiagnostics() {
+        synchronized(diagnosticsWriteLock) {
+            diagnosticsDirty = false
+            runCatching {
+                val json=diagnosticSnapshot()
+                val file=android.util.AtomicFile(File(app.filesDir,"diagnostics.json"))
+                val output=file.startWrite()
+                try {output.write(json.toString(2).toByteArray());file.finishWrite(output)}
+                catch(error:Exception){file.failWrite(output);throw error}
+            }
         }
     }
 }

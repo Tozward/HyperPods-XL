@@ -6,18 +6,20 @@ set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 : "${JAVA_HOME:?set JAVA_HOME to a JDK 21}"
-: "${ANDROID_HOME:?set ANDROID_HOME to the Android SDK}"
 MODE="${1:-both}"
 OUT="${BENCH_OUT:-$ROOT/bench/out}"
 mkdir -p "$OUT"
 ./gradlew :bench:deviceJar --offline -q
-DEX="$ROOT/bench/build/device/dex"
-rm -rf "$DEX" && mkdir -p "$DEX"
-D8="$(ls -d "$ANDROID_HOME"/build-tools/*/d8 | sort -V | tail -1)"
-"$D8" --min-api 36 --output "$DEX" "$ROOT/bench/build/device/hyperpods-bench.jar"
-adb push "$DEX/classes.dex" /data/local/tmp/hyperpods-bench.dex >/dev/null
 JAR="$ROOT/bench/build/device/hyperpods-bench.jar"
 NAMES="$("$JAVA_HOME/bin/java" -cp "$JAR" bench.BenchMainKt --list)"
+prepare_device() {
+    : "${ANDROID_HOME:?set ANDROID_HOME to the Android SDK}"
+    DEX="$ROOT/bench/build/device/dex"
+    rm -rf "$DEX" && mkdir -p "$DEX"
+    D8="$(ls -d "$ANDROID_HOME"/build-tools/*/d8 | sort -V | tail -1)"
+    "$D8" --min-api 36 --output "$DEX" "$JAR"
+    adb push "$DEX/classes.dex" /data/local/tmp/hyperpods-bench.dex >/dev/null
+}
 run_jvm() {
     echo '[' > "$OUT/jvm.json"
     first=1
@@ -42,7 +44,7 @@ run_device() {
 }
 case "$MODE" in
     jvm) run_jvm ;;
-    device) run_device ;;
-    both) run_jvm; run_device ;;
+    device) prepare_device; run_device ;;
+    both) run_jvm; prepare_device; run_device ;;
     *) echo "usage: $0 [jvm|device|both] [--out dir]" >&2; exit 2 ;;
 esac

@@ -13,7 +13,7 @@ sealed interface Event {
     data class Control(val id: Int, val value: List<Int>) : Event
     // The wire order is primary/secondary, not fixed left/right.
     data class Wearing(val primary: WearState, val secondary: WearState) : Event {
-        val inEarCount: Int get() = listOf(primary, secondary).count { it == WearState.IN_EAR }
+        val inEarCount: Int get() = (if (primary == WearState.IN_EAR) 1 else 0) + (if (secondary == WearState.IN_EAR) 1 else 0)
     }
     data class Information(val name: String, val model: String, val firmware: String) : Event
     data class Equalizer(val state: Int, val low: Int, val mid: Int, val high: Int) : Event
@@ -484,7 +484,7 @@ class AacpFramer(private val acceptHandshake: Boolean = true) {
         System.arraycopy(data, offset, buffer, end, length)
         end += length
 
-        val result = ArrayList<ByteArray>(4)
+        var result: ArrayList<ByteArray>? = null
         while (start < end) {
             val available = end - start
             if (available < 4) break
@@ -500,7 +500,10 @@ class AacpFramer(private val acceptHandshake: Boolean = true) {
             if (available < 7) break
             val opcode = buffer[start + 4].toInt() and 255
             val size = when (opcode) {
-                4 -> 7 + (buffer[start + 6].toInt() and 255) * 5
+                4 -> {
+                    val count = buffer[start + 6].toInt() and 255
+                    if (count in 1..8) 7 + count * 5 else -1
+                }
                 9 -> 11
                 6 -> 8
                 0x31 -> keyLength(buffer, start, end) ?: break
@@ -518,33 +521,29 @@ class AacpFramer(private val acceptHandshake: Boolean = true) {
                 }
             }
             if (size !in 6..4096) {
-                if (opcode == 0x4b || opcode == 0x4c) {
-                    // Resynchronize on an actual AACP header. Byte-at-a-time
-                    // skipping could mistake corrupt length bytes followed by
-                    // the next frame for a 16-byte handshake and swallow it.
-                    val next = findHeader(buffer, start + 4, end)
-                    if (next != null) {
-                        start = next
-                        continue
-                    }
-                    var prefix = 0
-                    for (n in 3 downTo 1) {
-                        if (available >= n && matchesHeaderPrefix(buffer, end - n, n)) {
-                            prefix = n
-                            break
-                        }
-                    }
-                    if (prefix > 0) System.arraycopy(buffer, end - prefix, buffer, 0, prefix)
-                    start = 0
-                    end = prefix
-                    break
+                // Resynchronize on an actual AACP header. Byte-at-a-time
+                // skipping could mistake corrupt length bytes followed by
+                // the next frame for a 16-byte handshake and swallow it.
+                val next = findHeader(buffer, start + 4, end)
+                if (next != null) {
+                    start = next
+                    continue
                 }
+                var prefix = 0
+                for (n in 3 downTo 1) {
+                    if (available >= n && matchesHeaderPrefix(buffer, end - n, n)) {
+                        prefix = n
+                        break
+                    }
+                }
+                if (prefix > 0) System.arraycopy(buffer, end - prefix, buffer, 0, prefix)
                 start = 0
-                end = 0
+                end = prefix
                 break
             }
             if (available < size) break
-            result.add(buffer.copyOfRange(start, start + size))
+            val out = result ?: ArrayList<ByteArray>(4).also { result = it }
+            out.add(buffer.copyOfRange(start, start + size))
             start += size
         }
         val remaining = end - start
@@ -556,7 +555,7 @@ class AacpFramer(private val acceptHandshake: Boolean = true) {
             start = 0
             end = remaining
         }
-        return result
+        return result ?: emptyList()
     }
 
     private fun keyLength(p: ByteArray, off: Int, end: Int): Int? {

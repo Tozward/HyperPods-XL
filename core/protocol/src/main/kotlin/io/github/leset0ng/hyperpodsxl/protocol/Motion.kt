@@ -24,11 +24,14 @@ data class Quaternion(val x:Double,val y:Double,val z:Double,val w:Double) {
     }
     /** Writes the rotation vector into [out] without allocating. */
     internal fun rotationVectorInto(out:DoubleArray) {
-        val nx=normalized().let{if(it.w<0)Quaternion(-it.x,-it.y,-it.z,-it.w)else it}
-        val n=sqrt(nx.x*nx.x+nx.y*nx.y+nx.z*nx.z)
+        val norm=sqrt(x*x+y*y+z*z+w*w)
+        require(norm.isFinite()&&norm>1e-8)
+        var nx=x/norm;var ny=y/norm;var nz=z/norm;var nw=w/norm
+        if(nw<0){nx=-nx;ny=-ny;nz=-nz;nw=-nw}
+        val n=sqrt(nx*nx+ny*ny+nz*nz)
         if(n<1e-8){out[0]=0.0;out[1]=0.0;out[2]=0.0;return}
-        val a=2*atan2(n,nx.w)/n
-        out[0]=nx.x*a;out[1]=nx.y*a;out[2]=nx.z*a
+        val a=2*atan2(n,nw)/n
+        out[0]=nx*a;out[1]=ny*a;out[2]=nz*a
     }
 }
 
@@ -77,9 +80,12 @@ object MotionCodec {
      * host's per-packet path parses the protobuf envelope only once.
      */
     fun inspect(p:ByteArray, expectedService:Int?, servicesOut:MutableList<SensorService>?):Event.Motion? {
-        val top=wxFields(p, 0, p.size)?:return null
-        if (servicesOut!=null) collectServices(p, top, servicesOut)
-        return decodeFrom(p, top, expectedService)
+        val pbEnd = wxProtobufEnd(p, 0, p.size) ?: return null
+        if (servicesOut != null && hasTopField(p, 12, pbEnd, 5)) {
+            val top = fields(p, 12, pbEnd) ?: return null
+            collectServices(p, top, servicesOut)
+        }
+        return decodeFast(p, 12, pbEnd, expectedService)
     }
     fun rtBuddySetup():List<ByteArray> = listOf(
         byteArrayOf(0,0,0,0,1,0,3,0,0,0,0,0,0,0,0,0),byteArrayOf(4,0,0,0,1,0,0),
@@ -143,21 +149,175 @@ object MotionCodec {
         val trimmed=fields(p,off+12,end-2)?:return null
         return trimmed.takeIf{(it.firstOrNull{field->field.id==2}?.number?:0) and 4L !=0L}
     }
-    fun decode(p:ByteArray,expectedService:Int?=null):Event.Motion? {
-        val top=wxFields(p, 0, p.size)?:return null
-        return decodeFrom(p, top, expectedService)
+    private fun readVarint(p:ByteArray, start:Int, to:Int):Long {
+        var pos=start
+        var result=0L
+        for(i in 0..9){
+            if(pos>=to)return -1L
+            val b=p.u(pos++)
+            if(i==9&&b>1)return -1L
+            result=result or ((b and 127).toLong() shl (7*i))
+            if(b<128)return (result shl 4) or (pos - start).toLong()
+        }
+        return -1L
     }
+
+    private fun readVarintLen(p:ByteArray, start:Int, to:Int):Int {
+        var pos=start
+        for(i in 0..9){
+            if(pos>=to)return -1
+            val b=p.u(pos++)
+            if(i==9&&b>1)return -1
+            if(b<128)return pos - start
+        }
+        return -1
+    }
+
+    private fun readVarintVal(p:ByteArray, start:Int, len:Int):Long {
+        var result=0L
+        for(i in 0 until len) result=result or ((p.u(start+i) and 127).toLong() shl (7*i))
+        return result
+    }
+
+    private fun validateProtobuf(p:ByteArray, from:Int, to:Int, requireType4Bit:Boolean):Boolean {
+        var pos=from
+        var count=0
+        var typeMask=0L
+        while(pos<to){
+            if(count>=128)return false
+            val kl=readVarintLen(p, pos, to);if(kl<0)return false
+            val key=readVarintVal(p, pos, kl);pos+=kl
+            if(key<=0||key>Int.MAX_VALUE)return false
+            val id=(key ushr 3).toInt()
+            if(id==0)return false
+            count++
+            when((key and 7).toInt()){
+                0->{val vl=readVarintLen(p, pos, to);if(vl<0)return false
+                    if(id==2&&requireType4Bit) typeMask=readVarintVal(p, pos, vl)
+                    pos+=vl}
+                2->{val nl=readVarintLen(p, pos, to);if(nl<0)return false
+                    val n=readVarintVal(p, pos, nl);pos+=nl
+                    if(n<0||n>to-pos)return false
+                    pos+=n.toInt()}
+                1,5->{val n=if((key and 7L)==1L)8 else 4;if(pos+n>to)return false;pos+=n}
+                else->return false
+            }
+        }
+        return !requireType4Bit || (typeMask and 4L) != 0L
+    }
+
+    private fun wxProtobufEnd(p:ByteArray, off:Int, end:Int):Int? {
+        val size=end-off
+        if(size<12||p[off]!=4.toByte()||p[off+1]!=0.toByte()||p[off+2]!=4.toByte()||p[off+3]!=0.toByte()||
+            p.u(off+4)!=0x17||p.u(off+5)!=0||frameLength(p,off,end)!=size||
+            p.u(off+6)!=0||p.u(off+7)!=0||p.u(off+8)!=16||p.u(off+9)!=0)return null
+        if(validateProtobuf(p, off+12, end, false))return end
+        if(size<15)return null
+        return if(validateProtobuf(p, off+12, end-2, true)) end-2 else null
+    }
+
+    private fun hasTopField(p:ByteArray, from:Int, to:Int, targetId:Int):Boolean {
+        var pos=from
+        while(pos<to){
+            val kl=readVarintLen(p, pos, to);if(kl<0)return false
+            val key=readVarintVal(p, pos, kl);pos+=kl
+            val id=(key ushr 3).toInt()
+            if(id==targetId)return true
+            when((key and 7).toInt()){
+                0->{val vl=readVarintLen(p, pos, to);if(vl<0)return false;pos+=vl}
+                2->{val nl=readVarintLen(p, pos, to);if(nl<0)return false
+                    val n=readVarintVal(p, pos, nl);pos+=nl+n.toInt()}
+                1->pos+=8
+                5->pos+=4
+                else->return false
+            }
+        }
+        return false
+    }
+
+    private fun decodeFast(p:ByteArray, from:Int, to:Int, expectedService:Int?):Event.Motion? {
+        var pos=from
+        while(pos<to){
+            val kl=readVarintLen(p, pos, to);if(kl<0)return null
+            val key=readVarintVal(p, pos, kl);pos+=kl
+            val id=(key ushr 3).toInt()
+            val wire=(key and 7).toInt()
+            when(wire){
+                0->{val vl=readVarintLen(p, pos, to);if(vl<0)return null;pos+=vl}
+                2->{val nl=readVarintLen(p, pos, to);if(nl<0)return null
+                    val n=readVarintVal(p, pos, nl).toInt();pos+=nl
+                    val fStart=pos;val fEnd=pos+n;pos=fEnd
+                    if((id==3||id==7)&&n>0){
+                        decodeNestedFast(p, fStart, fEnd, id==7, expectedService)?.let{return it}
+                    }}
+                1->pos+=8
+                5->pos+=4
+                else->return null
+            }
+        }
+        return null
+    }
+
+    private fun decodeNestedFast(p:ByteArray, from:Int, to:Int, requireService:Boolean, expectedService:Int?):Event.Motion? {
+        if(!validateProtobuf(p, from, to, false))return null
+        var service=-1
+        var hasService=false
+        var blobStart=-1
+        var blobLen=0
+        var pos=from
+        while(pos<to){
+            val kl=readVarintLen(p, pos, to);if(kl<0)return null
+            val key=readVarintVal(p, pos, kl);pos+=kl
+            val id=(key ushr 3).toInt()
+            when((key and 7).toInt()){
+                0->{val vl=readVarintLen(p, pos, to);if(vl<0)return null
+                    if(requireService&&id==1&&!hasService){service=readVarintVal(p, pos, vl).toInt();hasService=true}
+                    pos+=vl}
+                2->{val nl=readVarintLen(p, pos, to);if(nl<0)return null
+                    val n=readVarintVal(p, pos, nl).toInt();pos+=nl
+                    if(id==3&&n>=58&&blobStart<0&&p.u(pos)==1&&p.u(pos+9)==3){
+                        val x=((p.u(pos+20) or (p.u(pos+21) shl 8)).toShort().toInt())/32768.0
+                        val y=((p.u(pos+22) or (p.u(pos+23) shl 8)).toShort().toInt())/32768.0
+                        val z=((p.u(pos+24) or (p.u(pos+25) shl 8)).toShort().toInt())/32768.0
+                        val qn=x*x+y*y+z*z
+                        if(qn in 0.01..1.01){blobStart=pos;blobLen=n}
+                    }
+                    pos+=n}
+                1->pos+=8
+                5->pos+=4
+                else->return null
+            }
+        }
+        if(requireService&&!hasService)return null
+        if(service!=-1 && if(expectedService!=null)service!=expectedService else (service!=6&&service!=14&&service!=16))return null
+        if(blobStart<0||blobLen<58)return null
+        val flags=p.u(blobStart+10) or (p.u(blobStart+11) shl 8)
+        val side=when{
+            (flags and 0x4000)!=0->1 // Left
+            (flags and 0x8000)!=0->2 // Right
+            else->0
+        }
+        val x=((p.u(blobStart+20) or (p.u(blobStart+21) shl 8)).toShort().toInt())/32768.0
+        val y=((p.u(blobStart+22) or (p.u(blobStart+23) shl 8)).toShort().toInt())/32768.0
+        val z=((p.u(blobStart+24) or (p.u(blobStart+25) shl 8)).toShort().toInt())/32768.0
+        val w=sqrt(max(0.0,1.0-(x*x+y*y+z*z)))
+        val norm=sqrt(x*x+y*y+z*z+w*w)
+        if(!norm.isFinite()||norm<=1e-8)return null
+        return Event.Motion(Quaternion(x/norm,y/norm,z/norm,w/norm),service,side)
+    }
+
+    fun decode(p:ByteArray,expectedService:Int?=null):Event.Motion? = decode(p, 0, p.size, expectedService)
     /** Decodes a frame that [AacpFramer] already isolated, without copying it. */
     internal fun decode(p:ByteArray, off:Int, end:Int, expectedService:Int?):Event.Motion? {
-        val top=wxFields(p, off, end)?:return null
-        return decodeFrom(p, top, expectedService)
+        val pbEnd=wxProtobufEnd(p, off, end)?:return null
+        return decodeFast(p, off+12, pbEnd, expectedService)
     }
     private fun decodeFrom(p:ByteArray, top:List<Field>, expectedService:Int?):Event.Motion? {
         for(f in top){
             if((f.id!=3&&f.id!=7)||f.length<=0)continue
             val nested=fields(p, f.start, f.end)?:continue
             val service=if(f.id==7)nested.firstOrNull{it.id==1}?.number?.toInt()?:continue else -1
-            if(service!=-1 && if(expectedService!=null)service!=expectedService else service !in listOf(6,14,16))continue
+            if(service!=-1 && if(expectedService!=null)service!=expectedService else (service!=6&&service!=14&&service!=16))continue
             for(field in nested){
                 if(field.id!=3||field.length<58)continue
                 val blob=field.start
@@ -173,7 +333,10 @@ object MotionCodec {
                 val z=((p.u(blob+24) or (p.u(blob+25) shl 8)).toShort().toInt())/32768.0
                 val n=x*x+y*y+z*z
                 if(n !in 0.01..1.01)continue
-                return Event.Motion(Quaternion(x,y,z,sqrt(max(0.0,1-n))).normalized(),service,side)
+                val w=sqrt(max(0.0,1-n))
+                val norm=sqrt(n+w*w)
+                if(!norm.isFinite()||norm<=1e-8)continue
+                return Event.Motion(Quaternion(x/norm,y/norm,z/norm,w/norm),service,side)
             }
         }
         return null

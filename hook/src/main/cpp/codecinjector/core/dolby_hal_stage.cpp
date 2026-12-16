@@ -53,7 +53,6 @@ constexpr float kScale = 8388608.0f;  // Q8.23
 constexpr float kOutputGain = 0.5f;
 // Frames are pipelined: each call submits the current frame and returns the previous one, which
 // had a whole 10 ms AAC-ELD frame period to be processed, so the encoder rarely waits.
-constexpr int kWaitUs = 8000;
 constexpr int kMaxConsecutiveFailures = 50;
 
 // AOSP Spatializer type; the Dolby implementation registers with the same UUID.
@@ -84,12 +83,14 @@ public:
         return read_ && write_ && data_ && capacity_ > 0;
     }
     size_t readable() const {
-        return size_t(write_->load(std::memory_order_acquire) - read_->load(std::memory_order_relaxed)) /
-               sizeof(T);
+        const uint64_t used = write_->load(std::memory_order_acquire) - read_->load(std::memory_order_relaxed);
+        if (used > capacity_) return 0;
+        return size_t(used) / sizeof(T);
     }
     size_t writable() const {
-        return (capacity_ - size_t(write_->load(std::memory_order_relaxed) -
-                                   read_->load(std::memory_order_acquire))) / sizeof(T);
+        const uint64_t used = write_->load(std::memory_order_relaxed) - read_->load(std::memory_order_acquire);
+        if (used > capacity_) return 0;
+        return (capacity_ - size_t(used)) / sizeof(T);
     }
     bool write(const T* items, size_t count) {
         if (count > writable()) return false;
@@ -114,14 +115,18 @@ private:
     void* grantor(const MQDescriptor<T, SynchronizedReadWrite>& d, size_t index) {
         const auto& g = d.grantors[index];
         if (g.fdIndex < 0 || size_t(g.fdIndex) >= d.handle.fds.size()) return nullptr;
+        if (g.offset < 0 || g.extent <= 0) return nullptr;
         const int64_t page = sysconf(_SC_PAGESIZE);
+        if (page <= 0) return nullptr;
         const int64_t base = (g.offset / page) * page;
-        const size_t length = size_t(g.offset - base + g.extent);
+        const int64_t delta = g.offset - base;
+        if (delta < 0 || uint64_t(delta) + uint64_t(g.extent) > SIZE_MAX) return nullptr;
+        const size_t length = size_t(delta + g.extent);
         void* p = mmap(nullptr, length, PROT_READ | PROT_WRITE, MAP_SHARED,
                        d.handle.fds[g.fdIndex].get(), base);
         if (p == MAP_FAILED) return nullptr;
         maps_.push_back({p, length});
-        return static_cast<uint8_t*>(p) + (g.offset - base);
+        return static_cast<uint8_t*>(p) + delta;
     }
     void copyIn(size_t at, const uint8_t* src, size_t n) {
         const size_t first = n < capacity_ - at ? n : capacity_ - at;
@@ -211,7 +216,6 @@ struct DolbyHalStage::Session {
 };
 
 namespace {
-constexpr unsigned kReportFrames = 500;
 long elapsedUs(const timespec& a) {
     timespec b;
     clock_gettime(CLOCK_MONOTONIC, &b);
@@ -238,11 +242,20 @@ void DolbyHalStage::set_system_spatializer(bool active) {
     }
 }
 
+void DolbyHalStage::reset() {
+    generation_.fetch_add(1, std::memory_order_acq_rel);
+}
+
 void DolbyHalStage::set_pose(const std::array<float, 3>& radians, int64_t captured_ms) {
-    std::lock_guard<std::mutex> lock(pose_mutex_);
-    pose_ = radians;
-    captured_ms_ = captured_ms;
-    if (captured_ms == 0) last_pose_applied_ms_.store(0);
+    if (!std::isfinite(radians[0]) || !std::isfinite(radians[1]) || !std::isfinite(radians[2])) return;
+    {
+        std::lock_guard<std::mutex> lock(pose_mutex_);
+        pose_ = radians;
+        captured_ms_ = captured_ms;
+        if (captured_ms == 0) last_pose_applied_ms_.store(0);
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (session_) session_->poseCv.notify_one();
 }
 
 bool DolbyHalStage::rendering() const {
@@ -253,7 +266,8 @@ bool DolbyHalStage::rendering() const {
 
 bool DolbyHalStage::tracking() const {
     const int64_t last = last_pose_applied_ms_.load();
-    return ready() && enabled_.load() && last > 0 && elapsedRealtimeMs() - last < 800;
+    return ready() && enabled_.load() && !system_spatializer_.load() &&
+        last > 0 && elapsedRealtimeMs() - last < 800;
 }
 
 bool DolbyHalStage::start(uint32_t sample_rate, size_t frames) {
@@ -335,7 +349,8 @@ bool DolbyHalStage::start(uint32_t sample_rate, size_t frames) {
             {
                 std::lock_guard<std::mutex> pose_lock(pose_mutex_);
                 const int64_t age = elapsedRealtimeMs() - captured_ms_;
-                if (enabled_.load() && captured_ms_ > 0 && age >= 0 && age <= 800) {
+                if (ready() && enabled_.load() && !system_spatializer_.load() &&
+                        captured_ms_ > 0 && age >= 0 && age <= 800) {
                     pose = pose_;
                     captured = captured_ms_;
                 }
@@ -409,16 +424,12 @@ void DolbyHalStage::process(int32_t* pcm, size_t frames) {
     }
     for (size_t i = 0; i < samples; ++i) s.current[i] = pcm[i] / kScale;
 
-    // 1. Collect the result of the frame submitted by the previous call.
+    // 1. Collect the result of the frame submitted by the previous call without blocking the
+    // real-time A2DP audio worker thread.
     bool processed = false;
     if (s.pending) {
-        timespec start;
-        clock_gettime(CLOCK_MONOTONIC, &start);
-        while (s.status.readable() == 0 && elapsedUs(start) <= kWaitUs) usleep(100);
-        const long waited = elapsedUs(start);
-        if (waited > s.maxWaitUs) s.maxWaitUs = waited;
         IEffect::Status status{};
-        if (s.status.read(&status, 1)) {
+        if (s.status.readable() > 0 && s.status.read(&status, 1)) {
             s.pending = false;
             const bool good = status.status == 0 && size_t(status.fmqProduced) == samples &&
                               s.output.read(s.result.data(), samples);
@@ -445,6 +456,11 @@ void DolbyHalStage::process(int32_t* pcm, size_t frames) {
         }
     }
 
+    auto toQ823 = [](float v) -> int32_t {
+        if (!std::isfinite(v)) return 0;
+        return v >= 8388607.0f ? 8388607 : v <= -8388608.0f ? -8388608 : int32_t(v);
+    };
+
     // 3. Output the previous frame: processed, or passed through when its result is missing.
     if (processed) {
         s.failures = 0;
@@ -454,35 +470,18 @@ void DolbyHalStage::process(int32_t* pcm, size_t frames) {
             const float mag = fabsf(out);
             if (mag > s.peak) s.peak = mag;
             if (mag >= 1.0f) s.clipped++;
-            const float v = out * kScale;
-            pcm[i] = v >= 8388607.0f ? 8388607 : v <= -8388608.0f ? -8388608 : int32_t(v);
+            pcm[i] = toQ823(out * kScale);
         }
-        if (s.processed++ == 0) {
-            __android_log_print(ANDROID_LOG_WARN, kTag, "stage=dolby event=first_frame frames=%zu",
-                                frames);
-        }
+        s.processed++;
     } else {
         if (++s.failures == kMaxConsecutiveFailures) {
             ready_.store(false, std::memory_order_release);
-            __android_log_print(ANDROID_LOG_WARN, kTag, "stage=dolby event=unresponsive");
         }
         for (size_t i = 0; i < samples; ++i) {
-            const float v = s.previous[i] * kScale;
-            pcm[i] = v >= 8388607.0f ? 8388607 : v <= -8388608.0f ? -8388608 : int32_t(v);
+            pcm[i] = toQ823(s.previous[i] * kScale);
         }
     }
     s.previous.swap(s.current);
-
-    if (++s.windowFrames >= kReportFrames) {
-        __android_log_print(ANDROID_LOG_WARN, kTag,
-                            "stage=dolby event=stats frames=%u write_full=%u timeouts=%u bad=%u "
-                            "clipped=%u peak=%.3f max_wait_us=%ld pose_sets=%u max_pose_us=%ld",
-                            s.windowFrames, s.writeFull, s.timeouts, s.badStatus, s.clipped, s.peak,
-                            s.maxWaitUs, s.poseSets.exchange(0), s.maxPoseUs.exchange(0));
-        s.windowFrames = s.writeFull = s.timeouts = s.badStatus = s.clipped = 0;
-        s.maxWaitUs = 0;
-        s.peak = 0;
-    }
 }
 
 }  // namespace port

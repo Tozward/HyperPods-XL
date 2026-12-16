@@ -11,18 +11,27 @@ internal class RootCommandSession : Closeable {
     private val process = ProcessBuilder("su").redirectErrorStream(true).start()
     private val writer = process.outputStream.bufferedWriter()
     private val lines = LinkedBlockingQueue<String>(2048)
+    @Volatile private var eofReached = false
+    @Volatile private var poisoned = false
     private var sequence = 0
     private val reader = thread(name = "scope-root-output", isDaemon = true) {
         try {
             process.inputStream.bufferedReader().use { input ->
                 while (true) {
                     val line = input.readLine() ?: break
-                    if (line.length > 8192 || !lines.offer(line)) break
+                    if (line.length > 8192) break
+                    if (!lines.offer(line)) break
                 }
             }
         } catch (_: java.io.IOException) {
             // Closing the shell interrupts its output reader; this is not an app crash.
-        } finally { lines.offer(EOF) }
+        } finally {
+            eofReached = true
+            if (!lines.offer(EOF)) {
+                lines.clear()
+                lines.offer(EOF)
+            }
+        }
     }
 
     fun authorize() {
@@ -31,32 +40,74 @@ internal class RootCommandSession : Closeable {
     }
 
     fun execute(command: String, timeoutSeconds: Long = 10): Reply {
+        check(!poisoned) { "Root shell session is poisoned" }
         val marker = "HYPERPODS_COMMAND_${++sequence}:"
-        writer.write(command)
-        writer.write("\nprintf '\\n$marker%s\\n' \"\$?\"\n")
-        writer.flush()
+        try {
+            writer.write(command)
+            writer.write("\nprintf '\\n$marker%s\\n' \"\$?\"\n")
+            writer.flush()
+        } catch (error: java.io.IOException) {
+            poisoned = true
+            throw error
+        }
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds)
         val output = mutableListOf<String>()
         var bytes = 0
         while (true) {
             val remaining = deadline - System.nanoTime()
-            if (remaining <= 0) throw TimeoutException("Root command timed out")
-            val line = lines.poll(remaining, TimeUnit.NANOSECONDS) ?: throw TimeoutException("Root command timed out")
-            check(line != EOF) { "Root shell closed or permission denied" }
-            if (line.startsWith(marker)) return Reply(line.removePrefix(marker).toInt(), output)
+            if (remaining <= 0) {
+                poisoned = true
+                throw TimeoutException("Root command timed out")
+            }
+            val pollNs = minOf(remaining, TimeUnit.MILLISECONDS.toNanos(250))
+            val line = lines.poll(pollNs, TimeUnit.NANOSECONDS)
+            if (line == null) {
+                if (eofReached) {
+                    poisoned = true
+                    throw IllegalStateException("Root shell closed or permission denied")
+                }
+                continue
+            }
+            if (line == EOF) {
+                poisoned = true
+                throw IllegalStateException("Root shell closed or permission denied")
+            }
+            if (line.startsWith(marker)) {
+                val code = line.removePrefix(marker).toIntOrNull()
+                    ?: throw IllegalStateException("Malformed root exit code")
+                return Reply(code, output)
+            }
             bytes += line.length
-            check(bytes <= 128 * 1024) { "Root output limit exceeded" }
+            if (bytes > 128 * 1024) {
+                poisoned = true
+                throw IllegalStateException("Root output limit exceeded")
+            }
             output += line
         }
     }
 
     override fun close() {
-        // Closing stdin first also cancels commands when a late authorization opens the shell.
+        runCatching {
+            writer.write("exit\n")
+            writer.flush()
+        }
         runCatching { writer.close() }
         process.destroy()
-        if (!process.waitFor(300, TimeUnit.MILLISECONDS)) process.destroyForcibly()
+        try {
+            if (!process.waitFor(300, TimeUnit.MILLISECONDS)) {
+                process.destroyForcibly()
+                process.waitFor(200, TimeUnit.MILLISECONDS)
+            }
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            process.destroyForcibly()
+        }
         runCatching { process.inputStream.close() }
-        reader.join(300)
+        try {
+            reader.join(300)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
     }
 
     data class Reply(val code: Int, val output: List<String>)

@@ -150,7 +150,6 @@ private fun benchmarks(): List<Bench> {
     val peerMac = "11:22:33:44:55:66"
     val policy = SmartRoutingPolicy()
     policy.onConnectedDevices(selfMac, Event.ConnectedDevices(listOf(ConnectedPeer(peerMac, 0, 0))))
-    val diagBuffer = DiagnosticLogBuffer(64 * 1024, 1000)
     val longText = "日志🙂done " + "x".repeat(200)
 
     return listOf(
@@ -205,9 +204,10 @@ private fun benchmarks(): List<Bench> {
         },
         Bench("motion/services+decode", "frame", 200) {
             var hash = 0L
+            val descriptors = ArrayList<MotionCodec.SensorService>(2)
             repeat(200) {
-                val descriptors = MotionCodec.services(frame)
-                val motion = MotionCodec.decode(frame, 16)
+                descriptors.clear()
+                val motion = MotionCodec.inspect(frame, 16, descriptors)
                 hash += descriptors.size + (motion?.orientation?.x?.let { (it * 1e9).toLong() } ?: 0L)
             }
             hash
@@ -215,12 +215,14 @@ private fun benchmarks(): List<Bench> {
         Bench("motion/headtracker-update", "frame", quats.size) {
             val tracker = AdaptiveHeadTracker()
             tracker.reset(quats[0])
+            val matrixArr = matrix.toDoubleArray()
+            val out = DoubleArray(3)
             var hash = 0L
             var t = 1000L
             for (q in quats) {
                 t += 20L
-                val v = tracker.update(q, matrix, t)
-                hash += (v[2] * 1e9).toLong()
+                tracker.update(q, matrixArr, t, out)
+                hash += (out[2] * 1e9).toLong()
             }
             hash
         },
@@ -284,7 +286,7 @@ private fun benchmarks(): List<Bench> {
             repeat(500) { i ->
                 val line = logLines[i % logLines.size]
                 val clean = LogRedactor.limitUtf8(LogRedactor.redact(line), 7500)
-                hash += buffer.add("2026-01-01T00:00:00Z 4 [1234:5678] HyperPods-XL: $clean").length
+                hash += buffer.add("2026-01-01T00:00:00Z 4 [1234:5678] HyperPods-XL: $clean", true).length
             }
             hash
         },

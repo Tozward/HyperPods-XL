@@ -33,6 +33,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
@@ -76,7 +77,7 @@ internal fun IosSettingsScreen(
     onFinish: () -> Unit,
 ) {
     val strings = rememberStrings()
-    val state by DeviceRepository.state.collectAsState()
+    val state by DeviceRepository.state.collectAsStateWithLifecycle()
     var confirmedControls by remember(state.address, state.running) { mutableStateOf<Map<Int, List<Int>>>(emptyMap()) }
     var confirmedEqualizer by remember(state.address, state.running) { mutableStateOf<List<Int>?>(null) }
     SideEffect {
@@ -97,10 +98,10 @@ internal fun IosSettingsScreen(
     val latestDisplayState = rememberUpdatedState(displayState)
     val context = LocalContext.current
     val volumeController = remember(context) { MediaVolumeController(context) }
-    val volume by volumeController.state.collectAsState()
+    val volume by volumeController.state.collectAsStateWithLifecycle()
     DisposableEffect(volumeController) { onDispose { volumeController.close() } }
     val view = LocalView.current
-    DisposableEffect(state.spatial.calibrationMode) {
+    DisposableEffect(state.spatial.calibrationMode, view) {
         val previous = view.keepScreenOn
         view.keepScreenOn = state.spatial.calibrationMode
         onDispose { view.keepScreenOn = previous }
@@ -178,7 +179,7 @@ internal fun IosSettingsScreen(
     }
     val finishName: () -> Unit = { saveName(false) }
     BackHandler(enabled = backStack.size == 1) { back() }
-    ListeningIntentHost(state) {
+    ListeningIntentHost(displayState) {
         GlasmioAppTheme {
             val background = GlasmioTheme.colors.groupedBackground
             GlasmioBackdropHost(

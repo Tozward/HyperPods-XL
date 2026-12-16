@@ -66,6 +66,12 @@ object LoudSoundReduction {
                 if (size < 1) throw IOException("ATT stream closed")
                 val received = response[0].toInt() and 0xff
                 if (received == 0x1b && size >= 3) continue // Unsolicited notification
+                val peerReply = respondToPeer(response.copyOf(size))
+                if (peerReply != null) {
+                    output.write(peerReply)
+                    output.flush()
+                    continue
+                }
                 if (received == 0x01 && size == 5) throw IOException("ATT error ${response[4].toInt() and 0xff}")
                 if (received != opcode || size != length) throw IOException("Unexpected ATT response $received ($size bytes)")
                 return

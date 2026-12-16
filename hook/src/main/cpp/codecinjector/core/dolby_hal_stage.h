@@ -22,6 +22,7 @@ public:
     // Creates and starts the effect for one encoder session.
     bool start(uint32_t sample_rate, size_t frames);
     void stop();
+    void reset();
     // In-place on interleaved stereo Q8.23 samples.
     void process(int32_t* pcm, size_t frames);
 

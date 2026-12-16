@@ -17,6 +17,9 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import top.yukonga.miuix.kmp.material.RuntimeShader
@@ -56,12 +59,26 @@ internal fun MiuixAboutBackground(modifier: Modifier = Modifier, alpha: () -> Fl
     val surface = MiuixTheme.colorScheme.surface
     val latestAlpha by rememberUpdatedState(alpha)
     val visible by remember { derivedStateOf { latestAlpha() > 0f } }
-    val motionScale = rememberCoroutineScope().coroutineContext[MotionDurationScale]
-    val animate = visible && (motionScale?.let { it.scaleFactor > 0f } ?: ValueAnimator.areAnimatorsEnabled())
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var resumed by remember { mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            resumed = true
+            try {
+                kotlinx.coroutines.awaitCancellation()
+            } finally {
+                resumed = false
+            }
+        }
+    }
+    var animate by remember { mutableStateOf(false) }
     val stage = remember(palette) { Animatable(0f) }
     var seconds by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(palette, animate) {
-        if (!animate) return@LaunchedEffect
+    LaunchedEffect(palette, visible, resumed) {
+        val motionScale = kotlin.coroutines.coroutineContext[MotionDurationScale]
+        val shouldAnimate = visible && resumed && (motionScale?.let { it.scaleFactor > 0f } ?: ValueAnimator.areAnimatorsEnabled())
+        animate = shouldAnimate
+        if (!shouldAnimate) return@LaunchedEffect
         var target = stage.value.toInt() + 1
         while (isActive) {
             delay((palette.period * 500).toLong())
@@ -75,7 +92,7 @@ internal fun MiuixAboutBackground(modifier: Modifier = Modifier, alpha: () -> Fl
         val origin = withFrameNanos { it }
         var last = origin
         while (isActive) withFrameNanos { now ->
-            if (now - last >= 1_000_000_000L / 60) {
+            if (now - last >= 1_000_000_000L / 30) {
                 seconds = start + (now - origin) / 1_000_000_000f
                 last = now
             }

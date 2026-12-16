@@ -88,6 +88,8 @@ void init(const PeerParams* peer, void*, Read read, Enqueue enqueue) {
 void feeding_reset() {
     source.reset();
     packets.reset();
+    port::spatial().reset();
+    if (!read_pcm) return;
     if (!encoder.open()) {
         ready.store(false);
         info("aeld_encoder_open_failed", static_cast<int>(encoder.last_error()), 1);
@@ -109,10 +111,12 @@ void send_frames(uint64_t timestamp_us) {
     if (!encoder.is_open() || !read_pcm || faulted) return;
     const Result result = source.tick(timestamp_us, read_pcm, spatialize, encode_frame, nullptr,
                                       &packets);
-    if (result == Result::kReadError || result == Result::kEncodeError ||
-        result == Result::kSendError) {
+    if (result == Result::kReadError || result == Result::kEncodeError) {
         faulted = true;
         info("aeld_fault", static_cast<int>(result), static_cast<int>(encoder.last_error()));
+    } else if (result == Result::kSendError) {
+        packets.discard();
+        info("aeld_send_drop", static_cast<int>(result), 0);
     }
 }
 

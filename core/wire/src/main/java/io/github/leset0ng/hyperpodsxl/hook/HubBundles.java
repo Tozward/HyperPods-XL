@@ -187,7 +187,12 @@ public final class HubBundles {
             this.name = name == null ? "" : name;
             this.firmware = firmware == null ? "" : firmware;
             this.batteries = Collections.unmodifiableList(new ArrayList<>(batteries));
-            this.controls = Collections.unmodifiableMap(new LinkedHashMap<>(controls));
+            Map<Integer, int[]> copiedControls = new LinkedHashMap<>(controls.size());
+            for (Map.Entry<Integer, int[]> entry : controls.entrySet()) {
+                int[] val = entry.getValue();
+                copiedControls.put(entry.getKey(), val == null ? null : val.clone());
+            }
+            this.controls = Collections.unmodifiableMap(copiedControls);
             this.ancPending = ancPending;
             this.refreshUntil = refreshUntil;
             this.audioRoute = audioRoute;
@@ -558,7 +563,7 @@ public final class HubBundles {
                 && spatialCollecting == other.spatialCollecting
                 && spatialCalibrationPreparing == other.spatialCalibrationPreparing
                 && control.sameContent(other.control)
-                && BatteryLedgerKt.content(readings).equals(BatteryLedgerKt.content(other.readings));
+                && BatteryLedgerKt.sameBatteryContent(readings, other.readings);
         }
 
         /** Whether native panels may drive the session: the host control channel is connected. */

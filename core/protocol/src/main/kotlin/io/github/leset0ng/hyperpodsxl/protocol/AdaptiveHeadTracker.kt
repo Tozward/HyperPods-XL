@@ -152,7 +152,7 @@ class AdaptiveHeadTracker {
         timestampMs: Long,
     ): List<Double> {
         val out = DoubleArray(3)
-        updateInto(orientation, calMatrix, timestampMs, out)
+        update(orientation, calMatrix, timestampMs, out)
         return listOf(out[0], out[1], out[2])
     }
 
@@ -166,12 +166,34 @@ class AdaptiveHeadTracker {
         timestampMs: Long,
         out: DoubleArray,
     ) {
+        require(calMatrix.size == 9)
+        for (i in 0 until 9) {
+            val v = calMatrix[i]
+            require(v.isFinite())
+            scratchCal[i] = v
+        }
+        updateInto(orientation, scratchCal, timestampMs, out)
+    }
+
+    /**
+     * Zero-allocation [update] for callers that already hold a validated 3x3 row-major [DoubleArray].
+     */
+    fun update(
+        orientation: Quaternion,
+        calMatrix: DoubleArray,
+        timestampMs: Long,
+        out: DoubleArray,
+    ) {
+        require(calMatrix.size == 9)
+        for (i in 0 until 9) require(calMatrix[i].isFinite())
         updateInto(orientation, calMatrix, timestampMs, out)
     }
 
+    private val scratchCal = DoubleArray(9)
+
     private fun updateInto(
         orientation: Quaternion,
-        calMatrix: List<Double>,
+        calMatrix: DoubleArray,
         timestampMs: Long,
         out: DoubleArray,
     ) {
@@ -180,7 +202,6 @@ class AdaptiveHeadTracker {
         val norm = sqrt(ox * ox + oy * oy + oz * oz + ow * ow)
         require(norm.isFinite() && norm > 1e-8)
         val qx = ox / norm; val qy = oy / norm; val qz = oz / norm; val qw = ow / norm
-        require(calMatrix.size == 9 && calMatrix.all { it.isFinite() })
 
         if (!hasNeutral) {
             hasNeutral = true
@@ -224,8 +245,7 @@ class AdaptiveHeadTracker {
         }
 
         val correctedYaw = normalizeAngle(scratchHid[2] - currentYawBias)
-        MotionCalibration.toHeadToStageInto(scratchHid[0], scratchHid[1], correctedYaw, scratchOut)
-        out[0] = scratchOut[0]; out[1] = scratchOut[1]; out[2] = scratchOut[2]
+        MotionCalibration.toHeadToStageInto(scratchHid[0], scratchHid[1], correctedYaw, out)
     }
 
     private fun rotationVectorInto(x: Double, y: Double, z: Double, w: Double, out: DoubleArray) {
@@ -237,7 +257,7 @@ class AdaptiveHeadTracker {
         out[0] = nx * a; out[1] = ny * a; out[2] = nz * a
     }
 
-    private fun applyUnchecked(m: List<Double>, v: DoubleArray, out: DoubleArray) {
+    private fun applyUnchecked(m: DoubleArray, v: DoubleArray, out: DoubleArray) {
         val x = v[0]; val y = v[1]; val z = v[2]
         out[0] = m[0] * x + m[1] * y + m[2] * z
         out[1] = m[3] * x + m[4] * y + m[5] * z
@@ -282,10 +302,8 @@ class AdaptiveHeadTracker {
                 quiescentDurationSec = 0.0
                 if (inBtz) {
                     inBtz = false
-                    if (slowTurnShortened) {
-                        slowTurnShortened = false
-                        btzHorizonSec = BASE_BTZ_HORIZON_SEC
-                    }
+                    slowTurnShortened = false
+                    btzHorizonSec = BASE_BTZ_HORIZON_SEC
                 }
             }
         }
@@ -304,6 +322,9 @@ class AdaptiveHeadTracker {
             }
         } else {
             offCenterDurationSec = 0.0
+            if (!slowTurnShortened && btzHorizonSec > SLOW_TURN_SHORTEN_HORIZON_SEC) {
+                btzHorizonSec = BASE_BTZ_HORIZON_SEC
+            }
         }
 
         // 4. Enter BTZ when quiescent period exceeds horizon

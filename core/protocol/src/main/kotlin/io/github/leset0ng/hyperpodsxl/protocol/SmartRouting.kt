@@ -246,7 +246,9 @@ object SmartRoutingCodec {
         val trimmed = name.trim().ifEmpty { "Android" }
         val bytes = trimmed.toByteArray(Charsets.UTF_8)
         if (bytes.size <= 31) return trimmed
-        return String(bytes.copyOf(31), Charsets.UTF_8)
+        var end = 31
+        while (end > 0 && (bytes[end].toInt() and 0xC0) == 0x80) end--
+        return String(bytes, 0, end, Charsets.UTF_8)
     }
 }
 
@@ -298,14 +300,20 @@ class SmartRoutingPolicy {
     }
 
     fun snapshot(selfMac: String): SmartRoutingSnapshot {
-        val normalizedSelf = selfMac.uppercase()
-        val remotePeers = knownPeers.filterKeys { !it.equals(normalizedSelf, ignoreCase = true) }
+        var remoteCount = 0
+        var hint: String? = null
+        for ((mac, peerHint) in knownPeers) {
+            if (!mac.equals(selfMac, ignoreCase = true)) {
+                remoteCount++
+                if (hint == null && !peerHint.isNullOrBlank()) hint = peerHint
+            }
+        }
         return SmartRoutingSnapshot(
             ownsConnection = ownsConnection,
-            remotePeerCount = remotePeers.size,
-            peerHint = remotePeers.values.firstOrNull { !it.isNullOrBlank() },
+            remotePeerCount = remoteCount,
+            peerHint = hint,
             audioSourceState = audioSourceState,
-            audioSourceIsRemote = isRemoteSourceActive(normalizedSelf),
+            audioSourceIsRemote = isRemoteSourceActive(selfMac),
             yieldedToPeer = yieldedToPeer,
             blockedByReverse = blockedByReverse,
         )
@@ -354,6 +362,10 @@ class SmartRoutingPolicy {
         val currentMacs = event.devices.map { it.mac.uppercase() }.toSet()
         knownPeers.keys.retainAll(currentMacs)
         peerAudioScores.keys.retainAll(currentMacs)
+        if (audioSourceMac.isNotEmpty() && audioSourceMac !in currentMacs) {
+            audioSourceState = 0
+            audioSourceMac = ""
+        }
         for (peer in event.devices) {
             val mac = peer.mac.uppercase()
             if (mac !in knownPeers) knownPeers[mac] = null

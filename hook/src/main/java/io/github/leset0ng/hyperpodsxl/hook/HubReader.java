@@ -33,6 +33,8 @@ final class HubReader implements SharedPreferences {
     private final Supplier<HubBundles.State> local;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final CopyOnWriteArrayList<OnSharedPreferenceChangeListener> listeners = new CopyOnWriteArrayList<>();
+    private android.os.HandlerThread pullThread;
+    private Handler pullHandler;
     private volatile HubBundles.State state = HubBundles.State.EMPTY;
     private volatile boolean loaded;
     private volatile long triedAt = Long.MIN_VALUE / 2;
@@ -73,13 +75,34 @@ final class HubReader implements SharedPreferences {
             @Override public void onReceive(Context c, Intent intent) {
                 if (!ReloadLifecycle.isActive() || !HubWire.CHANGED.equals(intent.getAction())) return;
                 if (getSentFromUid() != Process.BLUETOOTH_UID) return;
-                pull();
-                changed();
+                Handler bg = ensurePullHandler();
+                if (bg != null) {
+                    bg.post(() -> {
+                        if (closed || !ReloadLifecycle.isActive()) return;
+                        pull();
+                        main.post(() -> {
+                            if (!closed && ReloadLifecycle.isActive()) changed();
+                        });
+                    });
+                } else {
+                    pull();
+                    changed();
+                }
             }
         };
         app.registerReceiver(receiver, new IntentFilter(HubWire.CHANGED), null, main, Context.RECEIVER_EXPORTED);
         context = app;
         return app;
+    }
+
+    private synchronized Handler ensurePullHandler() {
+        if (closed) return null;
+        if (pullHandler == null) {
+            pullThread = new android.os.HandlerThread("hyperpods-hub-reader");
+            pullThread.start();
+            pullHandler = new Handler(pullThread.getLooper());
+        }
+        return pullHandler;
     }
 
     private synchronized void close() {
@@ -88,6 +111,10 @@ final class HubReader implements SharedPreferences {
             try { context.unregisterReceiver(receiver); } catch (IllegalArgumentException ignored) {}
         }
         receiver = null;
+        if (pullHandler != null) pullHandler.removeCallbacksAndMessages(null);
+        if (pullThread != null) pullThread.quitSafely();
+        pullThread = null;
+        pullHandler = null;
         main.removeCallbacksAndMessages(null);
         listeners.clear();
     }

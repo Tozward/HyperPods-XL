@@ -119,6 +119,8 @@ object HostRestartCoordinator {
                         else -> text(R.string.restart_reopen_system, stopped)
                     })
                 }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
             } catch (error: Exception) {
                 DiagnosticLog.w(TAG, "Manual restart ${if (submitted) "incomplete" else "not submitted"}: ${error.javaClass.simpleName}")
                 val detail = when {

@@ -9,6 +9,18 @@ data class Reading(val level: Int?, val charging: Boolean, val precise: Boolean,
 /** Readings without their refresh times, which tells a real change from a repeat. */
 fun Map<Int, Reading>.content(): Map<Int, Reading> = mapValues { it.value.copy(updated = 0L) }
 
+/** Zero-allocation content equality check ignoring [Reading.updated]. */
+fun sameBatteryContent(a: Map<Int, Reading>, b: Map<Int, Reading>): Boolean {
+    if (a.size != b.size) return false
+    for ((k, va) in a) {
+        val vb = b[k] ?: return false
+        if (va.level != vb.level || va.charging != vb.charging || va.precise != vb.precise || va.control != vb.control) {
+            return false
+        }
+    }
+    return true
+}
+
 /**
  * Merges battery reports by component. The app and the Bluetooth host share these rules; the pure
  * [merged] and [kept] serve a caller that owns its own state, the instance one that does not.
@@ -20,7 +32,7 @@ class BatteryLedger {
     /** Returns whether the content changed; a repeat only refreshes the times. */
     fun apply(values: List<Battery>, precise: Boolean, control: Boolean, now: Long): Boolean {
         val next = merged(readings, values, precise, control, now)
-        val changed = next.content() != readings.content()
+        val changed = !sameBatteryContent(next, readings)
         readings = next
         return changed
     }
