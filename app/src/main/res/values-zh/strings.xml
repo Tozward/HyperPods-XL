@@ -9,7 +9,7 @@
     <string name="battery_accessibility">%1$s，%2$s，%3$s</string>
     <string name="direction_left">左</string>
     <string name="direction_right">右</string>
-    <string name="module_description">"适用于小米 HyperOS 4 的 AirPods 5 集成 · API 102"</string>
+    <string name="module_description">"适用于小米 HyperOS 4 的 AirPods 集成 · API 102"</string>
     <string name="l2cap_interface_mismatch">"当前系统的经典 L2CAP 接口不匹配"</string>
     <string name="mode_off">"关闭"</string>
     <string name="mode_transparency">"通透"</string>

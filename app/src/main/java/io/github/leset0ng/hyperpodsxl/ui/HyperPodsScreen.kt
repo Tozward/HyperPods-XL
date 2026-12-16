@@ -270,7 +270,7 @@ private fun LazyListScope.miuixDevicePage(
 ) {
     miuixItem("device.product") {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            Image(painterResource(R.drawable.miuix_airpods_open_case), state.headset.name, contentScale = ContentScale.Fit,
+            Image(painterResource(state.headset.miuixOpenCaseArtwork), state.headset.name, contentScale = ContentScale.Fit,
                 modifier = Modifier.size(266.dp))
         }
     }

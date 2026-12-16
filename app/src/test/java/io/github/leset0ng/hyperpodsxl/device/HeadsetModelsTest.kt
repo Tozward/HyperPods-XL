@@ -31,6 +31,9 @@ class HeadsetModelsTest {
     @Test fun pairAndCaseArtworkFollowTheProduct() {
         assertNotEquals(HeadsetModels.AIRPODS_5.pairArtwork, HeadsetModels.AIRPODS_PRO_3.pairArtwork)
         assertNotEquals(HeadsetModels.AIRPODS_5.caseArtwork, HeadsetModels.AIRPODS_PRO_3.caseArtwork)
+        assertNotEquals(HeadsetModels.AIRPODS_5.miuixOpenCaseArtwork, HeadsetModels.AIRPODS_PRO_3.miuixOpenCaseArtwork)
         assertEquals(HeadsetModels.AIRPODS_5.pairArtwork, HeadsetModels.FALLBACK.pairArtwork)
+        assertEquals(HeadsetModels.AIRPODS_5.miuixOpenCaseArtwork, HeadsetModels.FALLBACK.miuixOpenCaseArtwork)
+        assertEquals("AirPods", HeadsetModels.FALLBACK.name)
     }
 }

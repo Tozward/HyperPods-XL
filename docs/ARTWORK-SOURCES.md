@@ -48,6 +48,7 @@ https://support.apple.com/en-ie/109525
 | --- | --- | --- | --- |
 | `app/src/main/res/drawable-nodpi/airpodspro3_pair.png` | `airpods_pro_3_buds.png` | 306 × 219 RGBA | `648e1e0404bd846eecd7c58bca04f5ebdb9ad829153a80487ad8f3e0c03037de` |
 | `app/src/main/res/drawable-nodpi/airpodspro3_case.png` | `airpods_pro_3_case.png` | 441 × 336 RGBA | `126c02fab5be85b8e96170acba414dfa1be9fda35977981ab4acb6177ae776db` |
+| `app/src/main/res/drawable-nodpi/miuix_airpodspro3_open_case.png` | Apple Store (`airpods-pro-3-hero-select-202509`, `fmt=png-alpha`) | 940 × 1112 RGBA | `750c8672eb80d7fb4bceae738eb904492b90ef5e91d2feb674ccf138092a23d3` |
 
 - 超级岛单耳不使用 LibrePods 自带的 `airpods_pro_3_left/right.png`，与 AirPods 5 一样由 `:app:generateIslandEarbuds` 从双耳图裁切：左耳区域 `(2, 0, 138, 219)`，右耳区域 `(165, 0, 139, 219)`，输出 `airpodspro3_left.png` / `airpodspro3_right.png`。
 - 权利说明同上：图片版权属于 Apple Inc.，LibrePods 的开源代码许可不覆盖这些图片，仅用于本机开发测试。

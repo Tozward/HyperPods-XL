@@ -23,8 +23,8 @@ public final class HeadsetModels {
 
     public static final Model AIRPODS_5 = new Model("AirPods 5", "airpods5", true);
     public static final Model AIRPODS_PRO_3 = new Model("AirPods Pro 3", "airpodspro3", true);
-    /** An unknown headset keeps the original presentation and stays on the ROM's own controls. */
-    public static final Model FALLBACK = new Model("AirPods 5", "airpods5", false);
+    /** An unknown headset keeps the default presentation and stays on the ROM's own controls. */
+    public static final Model FALLBACK = new Model("AirPods", "airpods5", false);
 
     /** Proximity pairing product id advertised by AirPods Pro 3. */
     public static final int PRO_3_PRODUCT = 0x2720;

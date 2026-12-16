@@ -12,7 +12,7 @@
     <string name="battery_accessibility">%1$s, %2$s, %3$s</string>
     <string name="direction_left">left</string>
     <string name="direction_right">right</string>
-    <string name="module_description">"AirPods 5 integration for Xiaomi HyperOS 4 · API 102"</string>
+    <string name="module_description">"AirPods integration for Xiaomi HyperOS 4 · API 102"</string>
     <string name="l2cap_interface_mismatch">"The classic L2CAP interface is incompatible with this system"</string>
     <string name="mode_off">"Off"</string>
     <string name="mode_transparency">"Transparency"</string>
