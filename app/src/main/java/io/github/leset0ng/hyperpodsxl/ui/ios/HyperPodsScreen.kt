@@ -1,7 +1,6 @@
 // Adapted from NEORUAA/HyperPods-X PR #1 (ae9fa5e), GPL-3.0-or-later.
 package io.github.leset0ng.hyperpodsxl.ui.ios
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -179,7 +178,6 @@ internal fun IosSettingsScreen(
         else if (!savingName) leavePage()
     }
     val finishName: () -> Unit = { saveName(false) }
-    BackHandler(enabled = backStack.size == 1) { back() }
     ListeningIntentHost(displayState) {
         GlasmioAppTheme {
             val background = GlasmioTheme.colors.groupedBackground

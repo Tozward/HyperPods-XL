@@ -1,6 +1,5 @@
 package io.github.leset0ng.hyperpodsxl.ui
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -167,7 +166,6 @@ internal fun MiuixSettingsScreen(
         else if (!savingName) leavePage()
     }
     val finishName: () -> Unit = { saveName(false) }
-    BackHandler(enabled = backStack.size == 1, onBack = back)
     val cornerRadius = rememberNavSystemCornerRadius()
     val pageSurface = MiuixTheme.colorScheme.surface
     val effects = remember(cornerRadius, pageSurface) {
