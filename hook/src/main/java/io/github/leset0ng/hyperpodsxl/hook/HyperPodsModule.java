@@ -60,7 +60,12 @@ public final class HyperPodsModule extends XposedModule {
         String pkg = param.getPackageName();
         // SystemUI loads several package namespaces in one process. Its package
         // may not be reported first, but the icon hook must still be installed.
-        if (!pkg.equals("com.android.systemui") && !param.isFirstPackage()) return;
+        if (!pkg.equals("com.android.systemui") && !param.isFirstPackage()) {
+            if ("com.android.systemui".equals(processName)) {
+                DeviceCenterIconHook.tryHookLoaded(this, param.getClassLoader());
+            }
+            return;
+        }
         installPackage(pkg, param.getClassLoader(), null);
     }
 

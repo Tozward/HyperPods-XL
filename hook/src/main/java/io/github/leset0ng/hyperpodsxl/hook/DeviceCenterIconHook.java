@@ -5,7 +5,9 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.InsetDrawable;
+import android.util.Log;
 import io.github.libxposed.api.XposedModule;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Locale;
 
@@ -57,6 +59,15 @@ final class DeviceCenterIconHook {
         DiagnosticLog.i(TAG, "Device Center icon hook installed");
     }
 
+    static void tryHookLoaded(XposedModule module, ClassLoader loader) {
+        if (loader == null) return;
+        try {
+            hookLoadedClass(module, loader);
+        } catch (Throwable error) {
+            DiagnosticLog.w(TAG, "Device Center plugin hook failed", error);
+        }
+    }
+
     private static void hookLoadedClass(XposedModule module, ClassLoader loader) throws Exception {
         Class<?> companion = findClass(loader, COMPANION);
         if (companion == null) return;
@@ -65,26 +76,59 @@ final class DeviceCenterIconHook {
         }
         int candidates = 0;
         for (Method method : companion.getDeclaredMethods()) {
-            if (!method.getName().equals("getDrawable") || method.getParameterCount() != 2
-                || !Drawable.class.isAssignableFrom(method.getReturnType())) continue;
-            candidates++;
-            method.setAccessible(true);
-            module.hook(method).intercept(chain -> {
-                Object result = chain.proceed();
-                if (!ReloadLifecycle.isActive()) return result;
-                Object info = chain.getArg(0);
-                Object context = chain.getArg(1);
-                if (!(context instanceof Context host)) return result;
-                if (isCameraHandle(info, host)) {
-                    DiagnosticLog.i(TAG, "Replacing Device Center camera handle icon");
-                    return SystemUiHandleIconHook.caseGlyphDrawable(TypefaceHolder.typeface, host);
-                }
-                Drawable headset = resolveBoundHeadsetDrawable(info, host);
-                return headset != null ? headset : result;
-            });
+            if (method.getName().equals("getDrawable") && method.getParameterCount() == 2
+                    && Drawable.class.isAssignableFrom(method.getReturnType())) {
+                candidates++;
+                method.setAccessible(true);
+                module.hook(method).intercept(chain -> {
+                    Object result = chain.proceed();
+                    if (!ReloadLifecycle.isActive()) return result;
+                    Object info = chain.getArg(0);
+                    Object context = chain.getArg(1);
+                    if (!(context instanceof Context host)) return result;
+                    Drawable replacement = resolveReplacement(module, info, host);
+                    return replacement != null ? replacement : result;
+                });
+            } else if (method.getName().equals("create") && method.getParameterCount() == 2
+                    && !"java.lang.Object".equals(method.getReturnType().getName())) {
+                candidates++;
+                method.setAccessible(true);
+                module.hook(method).intercept(chain -> {
+                    Object wrapper = chain.proceed();
+                    if (!ReloadLifecycle.isActive() || wrapper == null) return wrapper;
+                    Object info = chain.getArg(0);
+                    Object context = chain.getArg(1);
+                    if (!(context instanceof Context host)) return wrapper;
+                    Drawable replacement = resolveReplacement(module, info, host);
+                    if (replacement != null) {
+                        setWrapperDrawable(wrapper, replacement);
+                    }
+                    return wrapper;
+                });
+            }
         }
         if (candidates == 0) {
             DiagnosticLog.w(TAG, "Device Center drawable hook target unavailable");
+        } else {
+            module.log(Log.INFO, TAG, "Hooked DeviceInfoWrapper$Companion (" + candidates + ") in " + loader);
+        }
+    }
+
+    private static Drawable resolveReplacement(XposedModule module, Object info, Context host) {
+        if (isCameraHandle(info, host)) {
+            DiagnosticLog.i(TAG, "Replacing Device Center camera handle icon");
+            return SystemUiHandleIconHook.caseGlyphDrawable(TypefaceHolder.typeface, host);
+        }
+        return resolveBoundHeadsetDrawable(module, info, host);
+    }
+
+    private static void setWrapperDrawable(Object wrapper, Drawable drawable) {
+        try {
+            Field field = wrapper.getClass().getDeclaredField("drawable");
+            field.setAccessible(true);
+            field.set(wrapper, drawable);
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            DiagnosticLog.w(TAG, "Failed to update DeviceInfoWrapper.drawable", error);
         }
     }
 
@@ -149,7 +193,7 @@ final class DeviceCenterIconHook {
         return normalized.contains(TARGET_CAMERA) || normalized.contains(TARGET_TYPE);
     }
 
-    private static Drawable resolveBoundHeadsetDrawable(Object info, Context host) {
+    private static Drawable resolveBoundHeadsetDrawable(XposedModule module, Object info, Context host) {
         SharedPreferences prefs = deviceState;
         if (info == null || prefs == null || !prefs.getBoolean("enabled", false)) return null;
         String boundAddress = prefs.getString("address", "");
@@ -159,7 +203,11 @@ final class DeviceCenterIconHook {
         String artworkName = HeadsetModels.of(prefs.getString("model", ""),
             prefs.getInt("panel_product", -1)).artwork + "_pair";
         try {
-            return loadPairDrawable(host, artworkName);
+            Drawable pair = loadPairDrawable(host, artworkName);
+            if (pair == null) {
+                module.log(Log.WARN, TAG, "Device Center AirPods drawable not found: " + artworkName);
+            }
+            return pair;
         } catch (PackageManager.NameNotFoundException | RuntimeException error) {
             DiagnosticLog.w(TAG, "Device Center AirPods icon unavailable: " + artworkName, error);
             return null;
@@ -170,8 +218,8 @@ final class DeviceCenterIconHook {
         String mac = firstMacAddress(info);
         if (mac != null) return mac.equalsIgnoreCase(boundAddress);
         String title = invokeString(info, "getTitle");
-        if (boundName != null && !boundName.isBlank()) {
-            return title != null && title.trim().equals(boundName.trim());
+        if (boundName != null && !boundName.isBlank() && title != null && title.trim().equals(boundName.trim())) {
+            return true;
         }
         String type = invokeString(info, "getDeviceType");
         String category = invokeString(info, "getCategory");
@@ -221,11 +269,13 @@ final class DeviceCenterIconHook {
         Drawable pair = state.newDrawable(host.getResources());
         int width = pair.getIntrinsicWidth();
         int height = pair.getIntrinsicHeight();
-        if (width <= 0 || height <= 0 || width == height) return pair;
-        int side = Math.max(width, height);
-        int horizontal = (side - width) / 2;
-        int vertical = (side - height) / 2;
-        return new InsetDrawable(pair, horizontal, vertical, side - width - horizontal, side - height - vertical);
+        if (width > 0 && height > 0 && width != height) {
+            int side = Math.max(width, height);
+            int horizontal = (side - width) / 2;
+            int vertical = (side - height) / 2;
+            pair = new InsetDrawable(pair, horizontal, vertical, side - width - horizontal, side - height - vertical);
+        }
+        return new InsetDrawable(pair, 0.18f);
     }
 
     private static String iconResource(Object info, Context host) {
