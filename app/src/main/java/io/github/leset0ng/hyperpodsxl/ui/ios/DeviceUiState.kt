@@ -35,7 +35,6 @@ internal fun listeningPresentation(
     val interactive = state.connected || canWake || pending || intent?.hasWork == true
     val modeFailed = intent == null && !pending && state.messageCode == R.string.setting_unconfirmed && state.messageControl == 0x0d
     val strengthFailed = intent == null && !pending && state.messageCode == R.string.setting_unconfirmed && state.messageControl == 0x2e
-    val offOpt = (state.controls[0x34] ?: if (canWake) state.cachedControls[0x34] else null)?.firstOrNull()
     val commonNotice = when {
         !interactive -> strings(R.string.connect_to_change_listening)
         !state.connected && canWake -> ""
@@ -49,7 +48,13 @@ internal fun listeningPresentation(
         strength = strength,
         strengthEnabled = interactive && mode == 4 && strength != null,
         pending = pending,
-        hiddenModes = if (mode == 4 || offOpt == 2) setOf(1) else emptySet(),
+        hiddenModes = buildSet {
+            if (mode == 4 || state.offModeBlocked) add(1)
+            if (state.singleEarAncBlocked) {
+                if (mode != 2) add(2)
+                if (mode != 4) add(4)
+            }
+        },
         modeNotice = when {
             intent != null && intent.modeFailure != 0 -> strings(intent.modeFailure)
             commonNotice.isNotBlank() -> commonNotice

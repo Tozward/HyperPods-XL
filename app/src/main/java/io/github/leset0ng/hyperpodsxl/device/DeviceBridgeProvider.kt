@@ -130,9 +130,17 @@ private class BridgeNoiseState(
                 ?: localState.controls[ControlCommands.MODE]?.firstOrNull() ?: Wire.UNKNOWN
             val mode = rawMode.takeIf { connected && it in Wire.OFF..Wire.ADAPTIVE } ?: Wire.UNKNOWN
             val offAllowed = (ctrl?.control(0x34, 0) ?: localState.controls[0x34]?.firstOrNull() ?: 0) != 2
+            val singleEarAncAllowed = (ctrl?.control(0x1b, 0) ?: localState.controls[0x1b]?.firstOrNull() ?: 0) != 2
+            val wearCount = ctrl?.wearCount?.takeIf { it in 0..2 } ?: localState.wearing?.inEarCount
             val availableModes = if (mode == Wire.UNKNOWN) intArrayOf() else {
                 val first = if (offAllowed) Wire.OFF else Wire.NOISE_CANCELLATION
-                (first..Wire.ADAPTIVE).toList().toIntArray()
+                (first..Wire.ADAPTIVE)
+                    .filter {
+                        (it != Wire.NOISE_CANCELLATION && it != Wire.ADAPTIVE) ||
+                            singleEarAncAllowed ||
+                            wearCount != 1
+                    }
+                    .toIntArray()
             }
             return BridgeNoiseState(connected, busy, mode, availableModes, offAllowed)
         }

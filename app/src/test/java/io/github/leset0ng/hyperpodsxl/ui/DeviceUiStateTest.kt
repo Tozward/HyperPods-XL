@@ -1,6 +1,7 @@
 package io.github.leset0ng.hyperpodsxl.ui
 
 import io.github.leset0ng.hyperpodsxl.R
+import io.github.leset0ng.hyperpodsxl.device.MediaVolumeState
 import io.github.leset0ng.hyperpodsxl.device.PodsState
 import io.github.leset0ng.hyperpodsxl.device.SpatialMode
 import io.github.leset0ng.hyperpodsxl.device.SpatialState
@@ -9,6 +10,7 @@ import io.github.leset0ng.hyperpodsxl.i18n.TestStrings
 import io.github.leset0ng.hyperpodsxl.protocol.ControlCommands
 import io.github.leset0ng.hyperpodsxl.protocol.Event
 import io.github.leset0ng.hyperpodsxl.protocol.Reading
+import io.github.leset0ng.hyperpodsxl.protocol.SmartRoutingSnapshot
 import io.github.leset0ng.hyperpodsxl.protocol.WearState
 import org.junit.Assert.*
 import org.junit.Test
@@ -215,5 +217,18 @@ class DeviceUiStateTest {
         assertEquals("✓ 2 项已生效", capabilitySummary(mapOf("State hub" to "", "Apple advertisement relay" to ""), strings = strings))
         assertEquals("✗ Widget headset battery：NoSuchMethodException",
             capabilitySummary(mapOf("State hub" to "", "Widget headset battery" to "NoSuchMethodException"), strings = strings))
+    }
+
+    @Test fun volumeControlDisabledWhenPlayingOnAnotherDeviceOrNotRouted() {
+        val activeVolume = MediaVolumeState(level = 7, maximum = 15, routeActive = true)
+        val inactiveVolume = MediaVolumeState(level = 7, maximum = 15, routeActive = false)
+        val local = PodsState(address = "AA:BB:CC:DD:EE:FF", connected = true)
+        assertTrue(local.canControlVolume(activeVolume))
+        assertFalse(local.canControlVolume(inactiveVolume))
+        assertTrue(local.copy(spatial = SpatialState(route = true)).canControlVolume(inactiveVolume))
+        assertFalse(local.copy(address = "").canControlVolume(activeVolume))
+        assertFalse(local.copy(smartRoutingState = SmartRoutingSnapshot(yieldedToPeer = true)).canControlVolume(activeVolume))
+        assertFalse(local.copy(smartRoutingState = SmartRoutingSnapshot(ownsConnection = false)).canControlVolume(activeVolume))
+        assertFalse(local.copy(smartRoutingState = SmartRoutingSnapshot(audioSourceIsRemote = true)).canControlVolume(activeVolume))
     }
 }

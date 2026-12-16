@@ -90,6 +90,7 @@ internal fun MiuixSettingsScreen(
     val context = LocalContext.current
     val volumeController = remember(context) { MediaVolumeController(context) }
     val volume by volumeController.state.collectAsStateWithLifecycle()
+    LaunchedEffect(state.address) { volumeController.setTargetAddress(state.address) }
     DisposableEffect(volumeController) { onDispose { volumeController.close() } }
     val view = LocalView.current
     DisposableEffect(view, state.spatial.calibrationMode) {
@@ -286,7 +287,7 @@ private fun LazyListScope.miuixDevicePage(
         SettingsCard {
             Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
                 Slider(
-                    value = volume.fraction, onValueChange = onVolumeChange, enabled = volume.maximum > 0,
+                    value = volume.fraction, onValueChange = onVolumeChange, enabled = state.canControlVolume(volume),
                     onValueChangeFinished = onVolumeFinished,
                     modifier = Modifier.fillMaxWidth().semantics { contentDescription = "音量" },
                 )

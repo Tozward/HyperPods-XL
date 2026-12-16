@@ -99,6 +99,7 @@ internal fun IosSettingsScreen(
     val context = LocalContext.current
     val volumeController = remember(context) { MediaVolumeController(context) }
     val volume by volumeController.state.collectAsStateWithLifecycle()
+    LaunchedEffect(state.address) { volumeController.setTargetAddress(state.address) }
     DisposableEffect(volumeController) { onDispose { volumeController.close() } }
     val view = LocalView.current
     DisposableEffect(state.spatial.calibrationMode, view) {
@@ -267,7 +268,7 @@ internal fun IosSettingsScreen(
                                                                             GlasmioSectionTitle("音量")
                                                                             GlasmioVolumeSlider(volume.fraction, volumeController::setFraction,
                                                                                 modifier = Modifier.fillMaxWidth().semantics { contentDescription = "音量" },
-                                                                                enabled = volume.maximum > 0,
+                                                                                enabled = entryDisplayState.canControlVolume(volume),
                                                                                 onValueChangeFinished = volumeController::refresh)
                                                                         }
                                                                     }

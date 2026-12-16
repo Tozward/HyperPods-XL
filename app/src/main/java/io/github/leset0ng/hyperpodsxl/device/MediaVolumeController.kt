@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
@@ -15,7 +16,11 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-data class MediaVolumeState(val level: Int = 0, val maximum: Int = 1) {
+data class MediaVolumeState(
+    val level: Int = 0,
+    val maximum: Int = 1,
+    val routeActive: Boolean = false,
+) {
     val fraction: Float get() = level.toFloat() / maximum.coerceAtLeast(1)
 }
 
@@ -23,6 +28,7 @@ data class MediaVolumeState(val level: Int = 0, val maximum: Int = 1) {
 class MediaVolumeController(context: Context) {
     private val context = context.applicationContext
     private val audio = this.context.getSystemService(AudioManager::class.java)
+    @Volatile private var targetAddress: String = ""
     private val mutable = MutableStateFlow(read())
     val state = mutable.asStateFlow()
     private var closed = false
@@ -38,14 +44,22 @@ class MediaVolumeController(context: Context) {
         this.context.registerReceiver(receiver, IntentFilter().apply {
             addAction("android.media.VOLUME_CHANGED_ACTION")
             addAction("android.media.STREAM_MUTE_CHANGED_ACTION")
+            addAction("android.media.STREAM_DEVICES_CHANGED_ACTION")
             addAction("android.bluetooth.a2dp.profile.action.ACTIVE_DEVICE_CHANGED")
         }, Context.RECEIVER_EXPORTED)
         audio.registerAudioDeviceCallback(devices, Handler(Looper.getMainLooper()))
     }
 
+    fun setTargetAddress(address: String) {
+        if (targetAddress.equals(address, ignoreCase = true)) return
+        targetAddress = address
+        refresh()
+    }
+
     private fun read(): MediaVolumeState {
         val maximum = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-        return MediaVolumeState(audio.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, maximum), maximum)
+        val level = audio.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, maximum)
+        return MediaVolumeState(level, maximum, isTargetMediaRouteActive(audio, targetAddress))
     }
 
     fun refresh() {
@@ -53,7 +67,7 @@ class MediaVolumeController(context: Context) {
     }
 
     fun setFraction(value: Float) {
-        if (closed || !value.isFinite()) return
+        if (closed || !value.isFinite() || !read().routeActive) return
         val maximum = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
         val level = (value.coerceIn(0f, 1f) * maximum).roundToInt()
         if (level != audio.getStreamVolume(AudioManager.STREAM_MUSIC)) {
@@ -68,5 +82,25 @@ class MediaVolumeController(context: Context) {
         closed = true
         context.unregisterReceiver(receiver)
         audio.unregisterAudioDeviceCallback(devices)
+    }
+
+    private companion object {
+        val MEDIA_ATTRIBUTES: AudioAttributes = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+            .build()
+
+        val BLUETOOTH_OUTPUT_TYPES = setOf(
+            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+            AudioDeviceInfo.TYPE_BLE_HEADSET,
+            AudioDeviceInfo.TYPE_BLE_SPEAKER,
+            AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+        )
+
+        fun isTargetMediaRouteActive(audio: AudioManager, address: String): Boolean {
+            if (address.isBlank()) return false
+            val outputs = runCatching { audio.getAudioDevicesForAttributes(MEDIA_ATTRIBUTES) }.getOrNull() ?: return false
+            return outputs.any { it.type in BLUETOOTH_OUTPUT_TYPES && address.equals(it.address, ignoreCase = true) }
+        }
     }
 }

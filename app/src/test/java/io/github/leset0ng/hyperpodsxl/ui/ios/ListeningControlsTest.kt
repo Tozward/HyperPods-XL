@@ -473,4 +473,53 @@ class ListeningControlsTest {
         val fresh = requestListeningMode(ListeningIntentState(), 4)
         assertEquals(4, nextListeningTarget(fresh, preReadback)?.value)
     }
+
+    @Test fun singleEarAncSettingDisablesAncWhenWearingOnePod() {
+        val base = PodsState(
+            connected = true,
+            controls = mapOf(0x0d to listOf(3), 0x1b to listOf(2)),
+            wearing = Event.Wearing(WearState.IN_EAR, WearState.OUT_OF_EAR),
+        )
+        val blocked = listeningPresentation(base, strings = strings)
+        assertTrue(2 in blocked.hiddenModes)
+        assertTrue(4 in blocked.hiddenModes)
+        assertFalse(blocked.canSelectMode(2))
+        assertFalse(blocked.canSelectMode(4))
+        assertTrue(blocked.canSelectMode(1))
+        assertTrue(blocked.canSelectMode(3))
+
+        val bothInEar = listeningPresentation(
+            base.copy(wearing = Event.Wearing(WearState.IN_EAR, WearState.IN_EAR)),
+            strings = strings,
+        )
+        assertFalse(2 in bothInEar.hiddenModes)
+        assertFalse(4 in bothInEar.hiddenModes)
+        assertTrue(bothInEar.canSelectMode(2))
+        assertTrue(bothInEar.canSelectMode(4))
+
+        val allowedSingleEar = listeningPresentation(
+            base.copy(controls = mapOf(0x0d to listOf(3), 0x1b to listOf(1))),
+            strings = strings,
+        )
+        assertFalse(2 in allowedSingleEar.hiddenModes)
+        assertFalse(4 in allowedSingleEar.hiddenModes)
+        assertTrue(allowedSingleEar.canSelectMode(2))
+        assertTrue(allowedSingleEar.canSelectMode(4))
+
+        val alreadyAnc = listeningPresentation(
+            base.copy(controls = mapOf(0x0d to listOf(2), 0x1b to listOf(2))),
+            strings = strings,
+        )
+        assertFalse(2 in alreadyAnc.hiddenModes)
+        assertTrue(4 in alreadyAnc.hiddenModes)
+        assertFalse(alreadyAnc.canSelectMode(4))
+
+        val alreadyAdaptive = listeningPresentation(
+            base.copy(controls = mapOf(0x0d to listOf(4), 0x1b to listOf(2))),
+            strings = strings,
+        )
+        assertFalse(4 in alreadyAdaptive.hiddenModes)
+        assertTrue(2 in alreadyAdaptive.hiddenModes)
+        assertFalse(alreadyAdaptive.canSelectMode(2))
+    }
 }

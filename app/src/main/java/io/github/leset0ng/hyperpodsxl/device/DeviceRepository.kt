@@ -125,6 +125,16 @@ data class PodsState(
     val displayName:String get()=localName.ifBlank{name}
     val headset:HeadsetModels.Model get()=HeadsetModels.of(model,product)
     val canWakeControl: Boolean get() = running && vendorSpoof && smartRouting && address.isNotBlank()
+    val playingOnOtherDevice: Boolean
+        get() = smartRoutingState.yieldedToPeer ||
+            smartRoutingState.audioSourceIsRemote ||
+            smartRoutingState.ownsConnection == false
+    fun canControlVolume(volume: MediaVolumeState): Boolean =
+        volume.maximum > 0 && address.isNotBlank() && !playingOnOtherDevice && (volume.routeActive || (connected && spatial.route))
+    fun controlOption(id: Int): Int? =
+        (controls[id] ?: if (canWakeControl) cachedControls[id] else null)?.firstOrNull()
+    val offModeBlocked: Boolean get() = controlOption(0x34) == 2
+    val singleEarAncBlocked: Boolean get() = controlOption(0x1b) == 2 && wearing?.inEarCount == 1
     /** The hub's link and the scan it runs, for the diagnostics page. */
     fun hubSummary(strings: Strings):String = hub?.let{h->"${hubStatus.resolve(strings)} · "+when(h.scanMode){
         HubBundles.SCAN_LIVE->strings(R.string.scan_live);HubBundles.SCAN_IDLE->strings(R.string.scan_power_saving);else->strings(R.string.scan_stopped)}}?:hubStatus.resolve(strings)
@@ -175,6 +185,8 @@ object DeviceRepository {
             if (anc in 1..4) put(0x0d, listOf(anc))
             val off = p.getInt("cached_off_$addr", 0)
             if (off in 1..2) put(0x34, listOf(off))
+            val oneBudAnc = p.getInt("cached_one_bud_anc_$addr", 0)
+            if (oneBudAnc in 1..2) put(0x1b, listOf(oneBudAnc))
         }
         update { it.copy(address = addr, name = p.getString("name", "AirPods")!!, model = savedModel,
             popupEnabled = p.getBoolean("popup",true), earAutomation = p.getBoolean("earAutomation",false),connectionPopup=p.getBoolean("connectionPopup",true),autoConnect=p.getBoolean("autoConnect",true),nativePopup=p.getBoolean("nativePopup",true),batteryAlerts=p.getBoolean("batteryAlerts",true),product=p.getInt("product",-1),
@@ -442,6 +454,7 @@ object DeviceRepository {
             val editor = app.getSharedPreferences("app", Context.MODE_PRIVATE).edit()
             if (id == 0x0d && values[0] in 1..4) editor.putInt("cached_anc_$addr", values[0]).apply()
             else if (id == 0x34 && values[0] in 1..2) editor.putInt("cached_off_$addr", values[0]).apply()
+            else if (id == 0x1b && values[0] in 1..2) editor.putInt("cached_one_bud_anc_$addr", values[0]).apply()
         }
         update { it.copy(cachedControls = it.cachedControls + (id to values)) }
     }
@@ -568,6 +581,8 @@ object DeviceRepository {
             if (anc != null && anc != state.value.cachedControls[0x0d]) rememberControl(0x0d, anc)
             val off = h.control.controls[0x34]?.toList()
             if (off != null && off != state.value.cachedControls[0x34]) rememberControl(0x34, off)
+            val oneBudAnc = h.control.controls[0x1b]?.toList()
+            if (oneBudAnc != null && oneBudAnc != state.value.cachedControls[0x1b]) rememberControl(0x1b, oneBudAnc)
         }
         saveDiagnostics()
     }

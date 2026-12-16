@@ -455,6 +455,19 @@ final class HostControlSession {
             return false;
         }
 
+        if (id == ControlCommands.MODE && !values.isEmpty() && (values.get(0) == 2 || values.get(0) == 4)) {
+            List<Integer> singleEarAnc;
+            int currentWear;
+            synchronized (stateLock) {
+                singleEarAnc = controls.containsKey(0x1b) ? toList(controls.get(0x1b)) : null;
+                currentWear = wearCount;
+            }
+            if (singleEarAnc != null && !singleEarAnc.isEmpty() && singleEarAnc.get(0) == 2 && currentWear == 1) {
+                listener.onHostMessage(HubWire.MSG_CONTROL_REJECTED, "Single-ear ANC disabled");
+                return false;
+            }
+        }
+
         boolean isConnectedNow;
         boolean readingBackNow;
         Map<Integer, List<Integer>> snapshotMap;
@@ -1098,6 +1111,8 @@ final class HostControlSession {
                     hostStorage.edit().putInt("cached_anc_" + address, values[0]).apply();
                 } else if (id == 0x34 && values.length > 0 && values[0] >= 1 && values[0] <= 2 && !address.isEmpty()) {
                     hostStorage.edit().putInt("cached_off_" + address, values[0]).apply();
+                } else if (id == 0x1b && values.length > 0 && values[0] >= 1 && values[0] <= 2 && !address.isEmpty()) {
+                    hostStorage.edit().putInt("cached_one_bud_anc_" + address, values[0]).apply();
                 }
             }
             commands.onControl(id, ctrl.getValue());
