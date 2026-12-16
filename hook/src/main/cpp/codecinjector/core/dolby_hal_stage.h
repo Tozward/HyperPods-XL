@@ -5,6 +5,7 @@
 
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <memory>
 #include <mutex>
 
@@ -47,6 +48,7 @@ private:
     std::mutex pose_mutex_;
     std::array<float, 3> pose_{};
     int64_t captured_ms_ = 0;
+    std::condition_variable* active_pose_cv_ = nullptr;
 };
 
 }  // namespace port

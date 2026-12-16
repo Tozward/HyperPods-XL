@@ -255,37 +255,43 @@ void observe_construct(void* object, int32_t index, bool source) {
 struct Image {
     bool found;
     uintptr_t base;
-    bool supported_abi;
 };
 
-bool known_bluetooth_abi(const dl_phdr_info& image) {
-    // These private codec object and vtable layouts were verified on this Bluetooth APEX.
-    // Vendor builds can keep the same symbols while changing the objects behind them.
-    constexpr uint8_t verified[] = {
-        0xd4, 0x90, 0x07, 0x5e, 0xe8, 0x5a, 0x30, 0x56,
-        0x47, 0xd1, 0xf6, 0xac, 0xf7, 0x0d, 0x7e, 0x40,
-    };
-    for (size_t i = 0; i < image.dlpi_phnum; ++i) {
-        const auto& segment = image.dlpi_phdr[i];
-        if (segment.p_type != PT_NOTE) continue;
-        const auto* bytes = reinterpret_cast<const uint8_t*>(image.dlpi_addr + segment.p_vaddr);
-        size_t remaining = segment.p_filesz;
-        while (remaining >= sizeof(Elf64_Nhdr)) {
-            Elf64_Nhdr note{};
-            memcpy(&note, bytes, sizeof(note));
-            bytes += sizeof(note);
-            remaining -= sizeof(note);
-            const size_t name_size = (static_cast<size_t>(note.n_namesz) + 3) & ~size_t{3};
-            const size_t description_size = (static_cast<size_t>(note.n_descsz) + 3) & ~size_t{3};
-            if (name_size > remaining || description_size > remaining - name_size) break;
-            if (note.n_type == NT_GNU_BUILD_ID && note.n_namesz == 4 &&
-                    note.n_descsz == sizeof(verified) && memcmp(bytes, "GNU", 4) == 0 &&
-                    memcmp(bytes + name_size, verified, sizeof(verified)) == 0) return true;
-            bytes += name_size + description_size;
-            remaining -= name_size + description_size;
+// Verifies at runtime that A2dpCodecConfigExt's deleting destructor tail-calls ::operator delete(void*, size_t)
+// with kCodecObjectSize so minor Bluetooth APEX updates work across Build IDs without risking layout mismatch.
+bool verify_codec_object_size(const void* ext_d0, const void* sized_delete, size_t* detected_size) {
+#if defined(__aarch64__)
+    if (!ext_d0 || !sized_delete) return false;
+    const auto* insns = reinterpret_cast<const uint32_t*>(ext_d0);
+    const uintptr_t target = reinterpret_cast<uintptr_t>(sized_delete);
+    constexpr size_t kMaxInsns = 64;
+    for (size_t i = 0; i < kMaxInsns; ++i) {
+        const uint32_t insn = insns[i];
+        if (insn == 0xd65f03c0u) break;  // ret
+        if ((insn & 0xfc000000u) != 0x14000000u) continue;  // b <imm26>
+        int32_t imm26 = static_cast<int32_t>(insn & 0x03ffffffu);
+        if (imm26 & 0x02000000) imm26 |= ~0x03ffffff;
+        const uintptr_t dest = reinterpret_cast<uintptr_t>(&insns[i]) + (static_cast<intptr_t>(imm26) << 2);
+        if (dest != target) continue;
+        const size_t back_limit = i < 8 ? 0 : i - 8;
+        for (size_t j = i; j > back_limit; --j) {
+            const uint32_t prev = insns[j - 1];
+            // movz w1, #imm16 (0x52800001) or movz x1, #imm16 (0xd2800001), hw=0
+            if ((prev & 0x7fe0001fu) == 0x52800001u) {
+                const size_t size = (prev >> 5) & 0xffffu;
+                if (detected_size) *detected_size = size;
+                return size == kCodecObjectSize;
+            }
         }
+        return false;
     }
     return false;
+#else
+    (void)ext_d0;
+    (void)sized_delete;
+    (void)detected_size;
+    return false;
+#endif
 }
 
 int find_image(dl_phdr_info* entry, size_t, void* context) {
@@ -293,7 +299,6 @@ int find_image(dl_phdr_info* entry, size_t, void* context) {
     auto* image = static_cast<Image*>(context);
     image->found = true;
     image->base = entry->dlpi_addr;
-    image->supported_abi = known_bluetooth_abi(*entry);
     return 1;
 }
 bool target_process() {
@@ -410,10 +415,6 @@ void install() {
     if (!image.found) return;
     attempted = true;
     install_vendor_spoof(image.base);
-    if (!image.supported_abi) {
-        info("unsupported_bluetooth_abi", 0, 0);
-        return;
-    }
     void* init_target = nullptr;
     void* supports_target = nullptr;
     void* construct_target = nullptr;
@@ -426,6 +427,7 @@ void install() {
     void* base_construct_target = nullptr;
     void* base_destroy_target = nullptr;
     void* sized_delete_target = nullptr;
+    void* ext_d0_target = nullptr;
     void* is_supported_target = nullptr;
     void* allocate_target = nullptr;
     void* get_config_target = nullptr;
@@ -448,6 +450,7 @@ void install() {
          &base_construct_target},
         {"_ZN15A2dpCodecConfigD2Ev", &base_destroy_target},
         {"_ZdlPvm", &sized_delete_target},
+        {"_ZN18A2dpCodecConfigExtD0Ev", &ext_d0_target},
         {"_ZN10A2dpCodecs16isSupportedCodecE23btav_a2dp_codec_index_t", &is_supported_target},
         {"_Z10osi_mallocm", &allocate_target},
         {"_Z25bta_av_co_audio_getconfighRK10RawAddressPhS2_hS2_S2_", &get_config_target},
@@ -460,6 +463,12 @@ void install() {
     for (size_t i = 0; i < kQueries; ++i)
         if (!*queries[i].address) info("symbol_missing", static_cast<int>(i), 0);
     if (resolved != kQueries) return;
+    size_t detected_size = 0;
+    if (!verify_codec_object_size(ext_d0_target, sized_delete_target, &detected_size)) {
+        info("unsupported_bluetooth_abi", static_cast<int>(detected_size),
+             static_cast<int>(kCodecObjectSize));
+        return;
+    }
     if (bind_codecs({reinterpret_cast<Allocate>(allocate_target), kImage, image.base}) == 0) {
         info("no_codecs", 0, 0);
         return;

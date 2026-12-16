@@ -248,14 +248,11 @@ void DolbyHalStage::reset() {
 
 void DolbyHalStage::set_pose(const std::array<float, 3>& radians, int64_t captured_ms) {
     if (!std::isfinite(radians[0]) || !std::isfinite(radians[1]) || !std::isfinite(radians[2])) return;
-    {
-        std::lock_guard<std::mutex> lock(pose_mutex_);
-        pose_ = radians;
-        captured_ms_ = captured_ms;
-        if (captured_ms == 0) last_pose_applied_ms_.store(0);
-    }
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (session_) session_->poseCv.notify_one();
+    std::lock_guard<std::mutex> lock(pose_mutex_);
+    pose_ = radians;
+    captured_ms_ = captured_ms;
+    if (captured_ms == 0) last_pose_applied_ms_.store(0);
+    if (active_pose_cv_) active_pose_cv_->notify_one();
 }
 
 bool DolbyHalStage::rendering() const {
@@ -378,9 +375,15 @@ bool DolbyHalStage::start(uint32_t sample_rate, size_t frames) {
         }
     });
 
-    std::lock_guard<std::mutex> lock(mutex_);
-    session_ = std::move(s);
-    ready_.store(true, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        session_ = std::move(s);
+        ready_.store(true, std::memory_order_release);
+    }
+    {
+        std::lock_guard<std::mutex> pose_lock(pose_mutex_);
+        active_pose_cv_ = &raw->poseCv;
+    }
     __android_log_print(ANDROID_LOG_WARN, kTag, "stage=dolby event=started rate=%u frames=%zu",
                         sample_rate, frames);
     return true;
@@ -395,6 +398,10 @@ void DolbyHalStage::stop() {
         last_rendered_ms_.store(0);
     }
     if (!s) return;
+    {
+        std::lock_guard<std::mutex> pose_lock(pose_mutex_);
+        if (active_pose_cv_ == &s->poseCv) active_pose_cv_ = nullptr;
+    }
     {
         std::lock_guard<std::mutex> lock(s->poseMutex);
         s->quit = true;
@@ -424,11 +431,24 @@ void DolbyHalStage::process(int32_t* pcm, size_t frames) {
     }
     for (size_t i = 0; i < samples; ++i) s.current[i] = pcm[i] / kScale;
 
-    // 1. Collect the result of the frame submitted by the previous call without blocking the
-    // real-time A2DP audio worker thread.
+    // 1. Collect the result of the frame submitted by the previous call. Because btif_a2dp_source
+    // wakes every ~20-30 ms and Source::tick encodes 2-3 consecutive 10 ms frames per tick,
+    // wait briefly when a frame was just submitted so rendered frames never alternate with raw
+    // bypass frames.
     bool processed = false;
     if (s.pending) {
         IEffect::Status status{};
+        timespec wait_start{};
+        if (s.status.readable() == 0) {
+            clock_gettime(CLOCK_MONOTONIC, &wait_start);
+            constexpr long kMaxWaitUs = 5000;
+            constexpr timespec kPollStep{0, 100000};  // 100 us
+            while (s.status.readable() == 0 && elapsedUs(wait_start) < kMaxWaitUs) {
+                nanosleep(&kPollStep, nullptr);
+            }
+            const long waited = elapsedUs(wait_start);
+            if (waited > s.maxWaitUs) s.maxWaitUs = waited;
+        }
         if (s.status.readable() > 0 && s.status.read(&status, 1)) {
             s.pending = false;
             const bool good = status.status == 0 && size_t(status.fmqProduced) == samples &&
@@ -482,6 +502,22 @@ void DolbyHalStage::process(int32_t* pcm, size_t frames) {
         }
     }
     s.previous.swap(s.current);
+    if (++s.windowFrames >= 500) {
+        const unsigned poses = s.poseSets.exchange(0);
+        const long max_pose_us = s.maxPoseUs.exchange(0);
+        __android_log_print(
+            ANDROID_LOG_WARN, kTag,
+            "stage=dolby event=stats frames=%u processed=%u timeouts=%u bad=%u full=%u clipped=%u maxWaitUs=%ld peak=%.3f poses=%u maxPoseUs=%ld",
+            s.windowFrames, s.processed, s.timeouts, s.badStatus, s.writeFull, s.clipped,
+            s.maxWaitUs, s.peak, poses, max_pose_us);
+        s.windowFrames = 0;
+        s.timeouts = 0;
+        s.badStatus = 0;
+        s.writeFull = 0;
+        s.clipped = 0;
+        s.maxWaitUs = 0;
+        s.peak = 0;
+    }
 }
 
 }  // namespace port
