@@ -78,8 +78,8 @@ android {
         applicationId = "io.github.leset0ng.hyperpodsxl"
         minSdk = 36
         targetSdk = 37
-        versionCode = 102
-        versionName = "1.1.2"
+        versionCode = 103
+        versionName = "1.2.0"
         ndk { abiFilters += "arm64-v8a" }
     }
     compileOptions {
