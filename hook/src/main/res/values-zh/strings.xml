@@ -40,6 +40,11 @@
     <string name="hook_connected">"已连接"</string>
     <string name="hook_case_opened">"充电盒已打开"</string>
     <string name="hook_adaptive">"自适应"</string>
+    <string name="hook_conversation_awareness">"对话感知"</string>
+    <string name="hook_spatial_audio">"空间音频"</string>
+    <string name="hook_spatial_off">"关闭"</string>
+    <string name="hook_spatial_fixed">"固定"</string>
+    <string name="hook_spatial_head_tracked">"头部追踪"</string>
     <string name="hook_popup_preview_prefix">"弹窗预览 · "</string>
     <string name="hook_scan_live">"实时扫描"</string>
     <string name="hook_scan_case">"盒子状态"</string>

@@ -204,14 +204,19 @@ final class HubReader implements SharedPreferences {
             case "panel_anc_pending": return c.ancPending;
             case "panel_adaptive": return c.control(0x2e, -1);
             case "panel_adaptive_available": return c.controls.containsKey(0x2e);
+            case "panel_conversation": return c.control(0x28, 0);
+            case "panel_conversation_available": return c.controls.containsKey(0x28);
+            case "panel_conversation_pending": return c.isPending(0x28);
             case "panel_readback_until": return c.refreshUntil;
             case "panel_audio_route": return c.audioRoute;
             case "panel_ear_detection": return c.control(0x0a, 0);
             case "panel_one_bud_anc": return c.control(0x1b, 0);
             case "panel_off_mode": return c.control(0x34, 0);
             case "panel_spatial_enabled": return c.spatialEnabled();
+            case "panel_spatial_mode": return c.spatialMode;
             case "panel_spatial_available": return c.spatialAvailable;
             case "panel_spatial_pending": return c.spatialPending;
+            case "panel_spatial_calibrated": return c.spatialCalibrated;
             case "panel_wear_count": return wear;
             // AACP reports primary and secondary ears, so a single in-ear event names no side.
             case "panel_left_wearing": case "panel_right_wearing": return wear == 0 ? 0 : wear == 2 ? 1 : -1;
@@ -228,8 +233,10 @@ final class HubReader implements SharedPreferences {
                 "native_connected", "native_left", "native_right", "native_box", "native_box_history", "native_charging",
                 "widget_headset", "panel_model", "panel_product", "panel_anc", "panel_anc_available", "panel_anc_pending",
                 "panel_adaptive", "panel_adaptive_available",
+                "panel_conversation", "panel_conversation_available", "panel_conversation_pending",
                 "panel_readback_until", "panel_audio_route", "panel_ear_detection", "panel_one_bud_anc", "panel_off_mode",
-                "panel_spatial_enabled", "panel_spatial_available", "panel_spatial_pending", "panel_wear_count",
+                "panel_spatial_enabled", "panel_spatial_mode", "panel_spatial_available", "panel_spatial_pending",
+                "panel_spatial_calibrated", "panel_wear_count",
                 "panel_left_wearing", "panel_right_wearing", "smart_routing", "smart_routing_awake"}) {
             Object value = value(s, key);
             if (value != null) all.put(key, value);

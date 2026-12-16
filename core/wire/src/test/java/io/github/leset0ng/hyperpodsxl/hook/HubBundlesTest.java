@@ -90,6 +90,8 @@ public class HubBundlesTest {
         assertEquals(1, read.control(id, 0));
         assertEquals(2, read.control(0x1b, 0));
         assertArrayEquals(new int[]{id}, read.pendingIds);
+        assertTrue(read.isPending(id));
+        assertFalse(read.isPending(0x28));
     }
 
     @Test public void controlSurvivesTheTrip() {

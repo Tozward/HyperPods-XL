@@ -428,6 +428,7 @@ final class HostControlSession {
         int id = switch (command == null ? "" : command) {
             case "anc" -> 0x0d;
             case "adaptive" -> ControlCommands.ADAPTIVE;
+            case "conversation" -> 0x28;
             case "ear_detection" -> 0x0a;
             case "one_bud_anc" -> 0x1b;
             case "off_mode" -> 0x34;
@@ -679,6 +680,18 @@ final class HostControlSession {
             ioHandler.postDelayed(() -> {
                 if (closed || !commands.isCurrent(command)) return;
                 if (nativeAttached) {
+                    if (id == 0x28) {
+                        // Avoid restarting AirCore's native AACP session for conversation awareness;
+                        // tearing down the link makes Control Center drop listening mode and reload.
+                        int[] written = toArray(command.getValues());
+                        synchronized (stateLock) {
+                            controls.put(0x28, written);
+                        }
+                        commands.complete(command);
+                        listener.onControlSetting(0x28, written, false);
+                        listener.onStateChanged();
+                        return;
+                    }
                     restartNativeSettings(nativeSession);
                 } else if (directSocket != null) {
                     if (isInSmartRoutingStandby()) {

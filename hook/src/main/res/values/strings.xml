@@ -40,6 +40,11 @@
     <string name="hook_connected">"Connected"</string>
     <string name="hook_case_opened">"Case opened"</string>
     <string name="hook_adaptive">"Adaptive"</string>
+    <string name="hook_conversation_awareness">"Conversation Awareness"</string>
+    <string name="hook_spatial_audio">"Spatial Audio"</string>
+    <string name="hook_spatial_off">"Off"</string>
+    <string name="hook_spatial_fixed">"Fixed"</string>
+    <string name="hook_spatial_head_tracked">"Head Tracked"</string>
     <string name="hook_popup_preview_prefix">"Popup Preview · "</string>
     <string name="hook_scan_live">"Live scan"</string>
     <string name="hook_scan_case">"Case status"</string>

@@ -242,6 +242,12 @@ public final class HubBundles {
             return values == null || values.length == 0 ? fallback : values[0];
         }
 
+        /** Whether [id] is currently waiting for a headset readback confirmation. */
+        public boolean isPending(int id) {
+            for (int pendingId : pendingIds) if (pendingId == id) return true;
+            return false;
+        }
+
         public Bundle toBundle() {
             Bundle out = new Bundle();
             out.putBoolean("connected", connected);

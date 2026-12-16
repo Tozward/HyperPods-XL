@@ -9,17 +9,23 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.RectF;
+import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.InsetDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.text.TextUtils;
+import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -29,8 +35,12 @@ import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.view.animation.DecelerateInterpolator;
 import android.view.animation.PathInterpolator;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
+import android.widget.CompoundButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.Spinner;
 import android.widget.TextView;
 import io.github.libxposed.api.XposedModule;
 import java.lang.ref.WeakReference;
@@ -54,6 +64,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 final class NativeControlPanelAdapter {
     private static final float DISABLED_ALPHA = 0.3f;
     private static final char[] HEX = "0123456789ABCDEF".toCharArray();
+    private static final String GLYPH_CONVERSATION = new String(Character.toChars(0x101148)); // person.wave.2.fill
+    private static final String GLYPH_SPATIAL = new String(Character.toChars(0x101028)); // person.spatialaudio.fill
     /** getIdentifier walks the host's resource tables; the same names are looked up on every refresh. */
     private final Map<String, Integer> resourceIds = new HashMap<>();
 
@@ -69,6 +81,7 @@ final class NativeControlPanelAdapter {
     private static volatile NativeControlPanelAdapter installedAdapter;
     private static final Uri REPOSITORY = Uri.parse("content://com.android.bluetooth.ble.app.headsetdata.provider/airpodsRepository");
     private final SharedPreferences preferences;
+    private final Typeface symbolTypeface;
     private final Method deviceInfo;
     private final Field address;
     private final Method modeVisible;
@@ -114,14 +127,23 @@ final class NativeControlPanelAdapter {
         final List<WeakReference<View>> nativeOrder = new ArrayList<>();
         final View.OnClickListener[] originalListeners = new View.OnClickListener[4];
         WeakReference<AdaptiveExpandedView> expandedView;
+        WeakReference<PanelToggleRow> conversationRow;
+        WeakReference<PanelToggleRow> spatialRow;
+        boolean hidNativeSpatial;
         String address;
         long lastRequest;
         long lastAdaptiveRequest;
+        long lastConversationRequest;
+        long lastSpatialRequest;
         int lastMode;
         int optimisticMode;
         long optimisticUntil;
         int optimisticAdaptive = -1;
         long optimisticAdaptiveUntil;
+        int optimisticConversation;
+        long optimisticConversationUntil;
+        int optimisticSpatial = -1;
+        long optimisticSpatialUntil;
         CharSequence originalTitleText;
         Runnable restoreTitleTask;
         Panel(View detail, View adaptive, String address, ViewGroup card) {
@@ -152,8 +174,9 @@ final class NativeControlPanelAdapter {
         }
     }
 
-    private NativeControlPanelAdapter(ClassLoader loader, SharedPreferences preferences) throws Exception {
+    private NativeControlPanelAdapter(ClassLoader loader, SharedPreferences preferences, Typeface symbolTypeface) throws Exception {
         this.preferences = preferences;
+        this.symbolTypeface = symbolTypeface;
         detailType = Class.forName("com.miui.circulateplus.world.headset.HeadSetsDetail", false, loader);
         cardType = Class.forName("com.miui.circulate.world.headset.ui.HeadsetSelectCardView", false, loader);
         nativeItems = onlyField(cardType, List.class);
@@ -226,7 +249,8 @@ final class NativeControlPanelAdapter {
     }
 
     static void install(XposedModule module, ClassLoader loader, SharedPreferences preferences) throws Exception {
-        NativeControlPanelAdapter adapter = new NativeControlPanelAdapter(loader, preferences);
+        NativeControlPanelAdapter adapter = new NativeControlPanelAdapter(
+            loader, preferences, SystemUiHandleIconHook.symbolTypeface(module));
         ReloadLifecycle.add(adapter::close);
         ReloadLifecycle.rejectWhile(() -> adapter.pendingCommands.get() != 0);
         module.hook(adapter.artwork).intercept(chain -> {
@@ -371,9 +395,14 @@ final class NativeControlPanelAdapter {
             if (!active()) return;
             if (key == null || "panel_anc".equals(key) || "panel_anc_pending".equals(key) ||
                 "panel_anc_available".equals(key) || "panel_adaptive".equals(key) ||
-                "panel_adaptive_available".equals(key) || "native_connected".equals(key) ||
-                "panel_readback_until".equals(key) || "panel_audio_route".equals(key) ||
-                "panel_model".equals(key) || "address".equals(key) || "enabled".equals(key) ||
+                "panel_adaptive_available".equals(key) || "panel_conversation".equals(key) ||
+                "panel_conversation_available".equals(key) || "panel_conversation_pending".equals(key) ||
+                "panel_spatial_enabled".equals(key) || "panel_spatial_mode".equals(key) ||
+                "panel_spatial_available".equals(key) || "panel_spatial_pending".equals(key) ||
+                "panel_spatial_calibrated".equals(key) ||
+                "native_connected".equals(key) || "panel_readback_until".equals(key) ||
+                "panel_audio_route".equals(key) || "panel_model".equals(key) ||
+                "address".equals(key) || "enabled".equals(key) ||
                 "smart_routing_awake".equals(key)) {
                 scheduleSynchronize();
             }
@@ -495,6 +524,26 @@ final class NativeControlPanelAdapter {
         return panel.optimisticAdaptive;
     }
 
+    private int effectiveConversation(Panel panel, int confirmed) {
+        if (panel == null || panel.optimisticConversation == 0) return confirmed;
+        long now = SystemClock.elapsedRealtime();
+        if (confirmed == panel.optimisticConversation || now > panel.optimisticConversationUntil) {
+            panel.optimisticConversation = 0;
+            return confirmed;
+        }
+        return panel.optimisticConversation;
+    }
+
+    private int effectiveSpatialMode(Panel panel, int confirmed) {
+        if (panel == null || panel.optimisticSpatial < 0) return confirmed;
+        long now = SystemClock.elapsedRealtime();
+        if (confirmed == panel.optimisticSpatial || now > panel.optimisticSpatialUntil) {
+            panel.optimisticSpatial = -1;
+            return confirmed;
+        }
+        return panel.optimisticSpatial;
+    }
+
     private boolean refresh(View detail) throws ReflectiveOperationException {
         if (!active()) return false;
         // Track the card before the first AACP report. The hub may become ready
@@ -517,6 +566,12 @@ final class NativeControlPanelAdapter {
                 setNativeItemsVisible(panel, true);
                 panel.arrange(card, false);
                 panel.lastMode = 0;
+                boolean changed = hideToggleRow(panel.conversationRow);
+                changed |= hideToggleRow(panel.spatialRow);
+                restoreNativeSpatialVisibility(detail, panel);
+                if (changed) {
+                    scheduleUpdateHeight(detail);
+                }
             }
             if (panel != null && panel.adaptive.get() != null) panel.adaptive.get().setVisibility(View.GONE);
             applyControlAvailability(detail);
@@ -625,19 +680,214 @@ final class NativeControlPanelAdapter {
                 if (adp != null) adp.setVisibility(View.VISIBLE);
             });
         }
+        if (syncConversationRow(detail, card, title, panel, standby, smartAwake)) {
+            layoutChanged = true;
+        }
+        if (syncSpatialRow(detail, card, title, panel)) {
+            layoutChanged = true;
+        }
         if (layoutChanged) {
             card.setVisibility(View.VISIBLE);
             title.setVisibility(View.VISIBLE);
             modeVisible.invoke(detail, true);
-            main.post(() -> {
-                if (!active() || !detail.isAttachedToWindow()) return;
-                try { updateHeight.invoke(detail); }
-                catch (ReflectiveOperationException | RuntimeException error) {
-                    DiagnosticLog.w("HyperPods-XL", "Native adaptive panel height unavailable", error);
-                }
-            });
+            scheduleUpdateHeight(detail);
         }
         return true;
+    }
+
+    private void scheduleUpdateHeight(View detail) {
+        main.post(() -> {
+            if (!active() || !detail.isAttachedToWindow()) return;
+            try { updateHeight.invoke(detail); }
+            catch (ReflectiveOperationException | RuntimeException error) {
+                DiagnosticLog.w("HyperPods-XL", "Native adaptive panel height unavailable", error);
+            }
+        });
+    }
+
+    private boolean hideToggleRow(WeakReference<PanelToggleRow> ref) {
+        PanelToggleRow row = ref == null ? null : ref.get();
+        if (row == null || row.getVisibility() == View.GONE) return false;
+        row.setVisibility(View.GONE);
+        return true;
+    }
+
+    private void restoreNativeSpatialVisibility(View detail, Panel panel) {
+        if (detail == null || panel == null || !panel.hidNativeSpatial) return;
+        int id = resourceId(detail, "audio_effect_view", "id");
+        View nativeSpatial = id == 0 ? null : detail.findViewById(id);
+        if (nativeSpatial != null && nativeSpatial.getVisibility() == View.GONE) {
+            nativeSpatial.setVisibility(View.VISIBLE);
+        }
+        panel.hidNativeSpatial = false;
+    }
+
+    private boolean syncConversationRow(View detail, ViewGroup card, View title, Panel panel,
+            boolean standby, boolean smartAwake) {
+        int confirmed = preferences.getInt("panel_conversation", 0);
+        boolean reported = preferences.getBoolean("panel_conversation_available", false) ||
+            (standby && (confirmed == 1 || confirmed == 2));
+        if (!reported || (confirmed != 1 && confirmed != 2)) {
+            return hideToggleRow(panel.conversationRow);
+        }
+        PanelToggleRow row = ensureToggleRow(panel.conversationRow, card, card, title,
+            GLYPH_CONVERSATION, R.string.hook_conversation_awareness, false,
+            (clicked, checked) -> requestConversation(panel, clicked, checked ? 2 : 1));
+        if (row == null) return false;
+        panel.conversationRow = new WeakReference<>(row);
+        boolean visibilityChanged = row.getVisibility() != View.VISIBLE;
+        if (visibilityChanged) row.setVisibility(View.VISIBLE);
+        int displayState = effectiveConversation(panel, confirmed);
+        boolean pending = !standby && !smartAwake && preferences.getBoolean("panel_conversation_pending", false);
+        boolean enabled = standby || smartAwake || (preferences.getBoolean("native_connected", false) &&
+            preferences.getLong("panel_readback_until", 0) == 0 && !pending);
+        row.updateState(displayState == 1, enabled, pending || panel.optimisticConversation != 0);
+        return visibilityChanged;
+    }
+
+    private boolean syncSpatialRow(View detail, ViewGroup card, View title, Panel panel) {
+        if (!preferences.getBoolean("panel_spatial_available", false)) {
+            restoreNativeSpatialVisibility(detail, panel);
+            return hideToggleRow(panel.spatialRow);
+        }
+        PanelToggleRow conv = panel.conversationRow == null ? null : panel.conversationRow.get();
+        View anchor = (conv != null && conv.getParent() == card.getParent()) ? conv : card;
+        PanelToggleRow row = ensureToggleRow(panel.spatialRow, card, anchor, title,
+            GLYPH_SPATIAL, R.string.hook_spatial_audio, true, null);
+        if (row == null) return false;
+        panel.spatialRow = new WeakReference<>(row);
+        int nativeId = resourceId(detail, "audio_effect_view", "id");
+        View nativeSpatial = nativeId == 0 ? null : detail.findViewById(nativeId);
+        if (nativeSpatial != null && nativeSpatial.getVisibility() != View.GONE) {
+            nativeSpatial.setVisibility(View.GONE);
+            panel.hidNativeSpatial = true;
+        }
+        boolean visibilityChanged = row.getVisibility() != View.VISIBLE;
+        if (visibilityChanged) row.setVisibility(View.VISIBLE);
+        int rawMode = preferences.getInt("panel_spatial_mode",
+            preferences.getBoolean("panel_spatial_enabled", false) ? SpatialWire.MODE_FIXED : SpatialWire.MODE_OFF);
+        int confirmed = rawMode >= SpatialWire.MODE_OFF && rawMode <= SpatialWire.MODE_HEAD_TRACKING
+            ? rawMode : SpatialWire.MODE_OFF;
+        int displayMode = effectiveSpatialMode(panel, confirmed);
+        boolean calibrated = preferences.getBoolean("panel_spatial_calibrated", false);
+        boolean pending = preferences.getBoolean("panel_spatial_pending", false);
+        boolean enabled = preferences.getBoolean("native_connected", false) &&
+            preferences.getLong("panel_readback_until", 0) == 0 &&
+            preferences.getBoolean("panel_audio_route", false) && !pending;
+        row.updateMenuState(displayMode, calibrated, enabled, pending || panel.optimisticSpatial >= 0,
+            mode -> requestSpatial(panel, row, mode));
+        return visibilityChanged;
+    }
+
+    private PanelToggleRow ensureToggleRow(WeakReference<PanelToggleRow> ref, ViewGroup card, View anchor,
+            View title, String symbolGlyph, int labelRes, boolean menuMode, ToggleClickHandler onClick) {
+        PanelToggleRow existing = ref == null ? null : ref.get();
+        if (existing != null && existing.getParent() != null) return existing;
+        if (!(card.getParent() instanceof LinearLayout parent) || parent.getOrientation() != LinearLayout.VERTICAL) {
+            return null;
+        }
+        PanelToggleRow row = new PanelToggleRow(card.getContext(), card, title, symbolGlyph, labelRes, menuMode, onClick);
+        float density = card.getResources().getDisplayMetrics().density;
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, Math.round(52f * density));
+        lp.topMargin = Math.round(10f * density);
+        if (card.getLayoutParams() instanceof ViewGroup.MarginLayoutParams cardLp) {
+            lp.leftMargin = cardLp.leftMargin;
+            lp.rightMargin = cardLp.rightMargin;
+        }
+        row.setLayoutParams(lp);
+        int index = parent.indexOfChild(anchor);
+        parent.addView(row, index >= 0 ? index + 1 : parent.getChildCount());
+        return row;
+    }
+
+    private void requestConversation(Panel panel, View source, int targetState) {
+        if (!active() || (targetState != 1 && targetState != 2)) return;
+        try {
+            View detail = panel.detail.get();
+            long now = SystemClock.elapsedRealtime();
+            boolean standby = isSmartRoutingStandbyDetail(detail);
+            boolean smartAwake = preferences.getBoolean("smart_routing_awake", false);
+            if (detail == null || (!standby && !(smartAwake && freshTarget(panel.address)) && (confirmedMode(detail) == 0 || !fresh(panel.address))) ||
+                now - panel.lastConversationRequest < 250) return;
+            if (!standby && !smartAwake && preferences.getBoolean("panel_conversation_pending", false)) return;
+            if (panel.optimisticConversation == 0 && preferences.getInt("panel_conversation", 0) == targetState &&
+                !preferences.getBoolean("panel_conversation_pending", false)) return;
+            panel.lastConversationRequest = now;
+            panel.optimisticConversation = targetState;
+            panel.optimisticConversationUntil = now + 8_000L;
+            main.postDelayed(synchronize, 8_200L);
+            PanelToggleRow row = panel.conversationRow == null ? null : panel.conversationRow.get();
+            if (row != null) row.updateState(targetState == 1, true, true);
+            dispatchPanelCommand(panel.address, source, "hyperpods_conversation", targetState == 1 ? "01" : "02",
+                standby, () -> {
+                    panel.optimisticConversation = 0;
+                    synchronizePanels();
+                });
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            DiagnosticLog.w("HyperPods-XL", "Native conversation awareness toggle unavailable", error);
+        }
+    }
+
+    private void requestSpatial(Panel panel, View source, int targetMode) {
+        if (!active() || targetMode < SpatialWire.MODE_OFF || targetMode > SpatialWire.MODE_HEAD_TRACKING) return;
+        try {
+            View detail = panel.detail.get();
+            long now = SystemClock.elapsedRealtime();
+            if (detail == null || !fresh(panel.address) || !preferences.getBoolean("panel_audio_route", false) ||
+                !preferences.getBoolean("panel_spatial_available", false) || now - panel.lastSpatialRequest < 250) return;
+            if (targetMode == SpatialWire.MODE_HEAD_TRACKING && !preferences.getBoolean("panel_spatial_calibrated", false)) return;
+            if (preferences.getBoolean("panel_spatial_pending", false)) return;
+            int currentMode = preferences.getInt("panel_spatial_mode",
+                preferences.getBoolean("panel_spatial_enabled", false) ? SpatialWire.MODE_FIXED : SpatialWire.MODE_OFF);
+            if (panel.optimisticSpatial < 0 && currentMode == targetMode) return;
+            panel.lastSpatialRequest = now;
+            panel.optimisticSpatial = targetMode;
+            panel.optimisticSpatialUntil = now + 8_000L;
+            main.postDelayed(synchronize, 8_200L);
+            PanelToggleRow row = panel.spatialRow == null ? null : panel.spatialRow.get();
+            if (row != null) {
+                row.updateMenuState(targetMode, preferences.getBoolean("panel_spatial_calibrated", false),
+                    true, true, null);
+            }
+            String wireValue = String.format(Locale.ROOT, "%02X", targetMode);
+            dispatchPanelCommand(panel.address, source, "hyperpods_spatial", wireValue,
+                false, () -> {
+                    panel.optimisticSpatial = -1;
+                    synchronizePanels();
+                });
+        } catch (RuntimeException error) {
+            DiagnosticLog.w("HyperPods-XL", "Native spatial audio mode change unavailable", error);
+        }
+    }
+
+    private void dispatchPanelCommand(String target, View source, String key, String wireValue,
+            boolean standby, Runnable onRejected) {
+        Context context = source.getContext().getApplicationContext();
+        pendingCommands.incrementAndGet();
+        try { commands.execute(() -> {
+            try {
+                if (!fresh(target) && !standby && !preferences.getBoolean("smart_routing_awake", false)) return;
+                BluetoothManager manager = context.getSystemService(BluetoothManager.class);
+                if (manager == null || manager.getAdapter() == null) return;
+                Bundle request = new Bundle();
+                request.putString("extra_key", key);
+                request.putString("extra_value", wireValue);
+                request.putParcelable(BluetoothDevice.EXTRA_DEVICE, manager.getAdapter().getRemoteDevice(target));
+                Bundle result = context.getContentResolver().call(REPOSITORY, "airpodsRepository", "send_command", request);
+                if (result == null || result.getInt("extra_command_state", 0) != 1) {
+                    DiagnosticLog.w("HyperPods-XL", "Native " + key + " " + wireValue + " was not accepted");
+                    main.post(onRejected);
+                }
+            } catch (RuntimeException error) {
+                DiagnosticLog.w("HyperPods-XL", "Native " + key + " command unavailable", error);
+            } finally {
+                pendingCommands.decrementAndGet();
+            }
+        }); } catch (RuntimeException error) {
+            pendingCommands.decrementAndGet();
+            throw error;
+        }
     }
 
     private void applyAdaptiveIcon(View adaptive) {
@@ -990,6 +1240,9 @@ final class NativeControlPanelAdapter {
                 Panel panel = entry.getValue();
                 AdaptiveExpandedView expanded = panel.expandedView == null ? null : panel.expandedView.get();
                 if (expanded != null && expanded.getParent() == card) card.removeView(expanded);
+                removeToggleRow(panel.conversationRow);
+                removeToggleRow(panel.spatialRow);
+                restoreNativeSpatialVisibility(panel.detail.get(), panel);
                 setNativeItemsVisible(panel, true);
                 View adaptive = panel.adaptive.get();
                 for (int i = 0; i < panel.nativeOrder.size(); i++) {
@@ -1789,5 +2042,271 @@ final class NativeControlPanelAdapter {
             if (Math.abs(value - 50) <= 3) return 50;
             return -1;
         }
+    }
+
+    private static void removeToggleRow(WeakReference<PanelToggleRow> ref) {
+        PanelToggleRow row = ref == null ? null : ref.get();
+        if (row == null) return;
+        row.dismissMenu();
+        if (row.getParent() instanceof ViewGroup rowParent) {
+            rowParent.removeView(row);
+        }
+    }
+
+    private interface ToggleClickHandler {
+        void onToggle(View clicked, boolean currentlyChecked);
+    }
+
+    private interface ModeSelectHandler {
+        void onSelect(int mode);
+    }
+
+    private final class PanelToggleRow extends LinearLayout {
+        private final TextView iconView;
+        private final TextView labelView;
+        private final CompoundButton switchView;
+        private final Spinner modeSpinner;
+        private final ArrayAdapter<String> spinnerAdapter;
+        private int accentColor = 0xFF3482FF;
+        private int mutedColor = 0x99808080;
+        private int titleColor = Color.WHITE;
+        private int menuTint = 0x99808080;
+        private boolean checked;
+        private int currentMode;
+        private boolean calibrated;
+        private boolean updatingSpinner;
+        private ModeSelectHandler modeHandler;
+
+        PanelToggleRow(Context context, ViewGroup card, View title, String symbolGlyph, int labelRes,
+                boolean menuMode, ToggleClickHandler onClick) {
+            super(context);
+            float density = context.getResources().getDisplayMetrics().density;
+            setOrientation(HORIZONTAL);
+            setGravity(Gravity.CENTER_VERTICAL);
+            int padH = Math.round(16f * density);
+            setPadding(padH, 0, padH, 0);
+            setClickable(true);
+            setFocusable(true);
+            resolveStyle(context, card, title);
+            menuTint = mutedColor;
+
+            iconView = createSymbolView(context, symbolGlyph, 17f);
+            LayoutParams iconLp = new LayoutParams(Math.round(22f * density), Math.round(22f * density));
+            iconLp.setMarginEnd(Math.round(10f * density));
+            addView(iconView, iconLp);
+
+            labelView = new TextView(context);
+            labelView.setText(HookStrings.get(context, labelRes));
+            labelView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+            labelView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            labelView.setSingleLine(true);
+            labelView.setEllipsize(TextUtils.TruncateAt.END);
+            labelView.setTextColor(titleColor);
+            LayoutParams labelLp = new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            labelLp.setMarginEnd(Math.round(12f * density));
+            addView(labelView, labelLp);
+
+            if (menuMode) {
+                switchView = null;
+                modeSpinner = createMiuixSpinner(context);
+                int dropdownLayout = resourceId(this, "miuix_appcompat_simple_spinner_dropdown_item", "layout");
+                if (dropdownLayout == 0) dropdownLayout = android.R.layout.simple_spinner_dropdown_item;
+                String[] labels = {
+                    modeLabel(context, SpatialWire.MODE_OFF),
+                    modeLabel(context, SpatialWire.MODE_FIXED),
+                    modeLabel(context, SpatialWire.MODE_HEAD_TRACKING),
+                };
+                spinnerAdapter = new ArrayAdapter<>(modeSpinner.getContext(),
+                        android.R.layout.simple_spinner_item, android.R.id.text1, labels) {
+                    @Override
+                    public boolean areAllItemsEnabled() { return false; }
+
+                    @Override
+                    public boolean isEnabled(int position) {
+                        return position != SpatialWire.MODE_HEAD_TRACKING || calibrated;
+                    }
+
+                    @Override
+                    public View getView(int position, View convertView, ViewGroup parent) {
+                        View view = super.getView(position, convertView, parent);
+                        View text = view.findViewById(android.R.id.text1);
+                        if (text instanceof TextView tv) {
+                            tv.setTextColor(menuTint);
+                            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+                            tv.setSingleLine(true);
+                            tv.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+                        }
+                        return view;
+                    }
+                };
+                spinnerAdapter.setDropDownViewResource(dropdownLayout);
+                updatingSpinner = true;
+                modeSpinner.setAdapter(spinnerAdapter);
+                modeSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+                    @Override
+                    public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                        if (updatingSpinner || modeHandler == null || position == currentMode) return;
+                        modeHandler.onSelect(position);
+                    }
+
+                    @Override
+                    public void onNothingSelected(AdapterView<?> parent) {}
+                });
+                modeSpinner.post(() -> updatingSpinner = false);
+                addView(modeSpinner, new LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                setOnClickListener(clicked -> {
+                    if (isAttachedToWindow()) modeSpinner.performClick();
+                });
+            } else {
+                modeSpinner = null;
+                spinnerAdapter = null;
+                switchView = createSystemSwitch(context);
+                switchView.setClickable(false);
+                switchView.setFocusable(false);
+                addView(switchView, new LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                setOnClickListener(clicked -> {
+                    performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
+                    if (onClick != null) onClick.onToggle(clicked, checked);
+                });
+            }
+        }
+
+        @Override
+        public boolean onInterceptTouchEvent(MotionEvent ev) {
+            return true;
+        }
+
+        private TextView createSymbolView(Context context, String glyph, float sizeSp) {
+            TextView view = new TextView(context);
+            if (symbolTypeface != null) {
+                view.setTypeface(symbolTypeface);
+                view.setText(glyph);
+            }
+            view.setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp);
+            view.setGravity(Gravity.CENTER);
+            view.setIncludeFontPadding(false);
+            return view;
+        }
+
+        private CompoundButton createSystemSwitch(Context context) {
+            try {
+                Class<?> slidingButton = Class.forName(
+                    "miuix.slidingwidget.widget.SlidingButton", false, context.getClassLoader());
+                Object instance = slidingButton.getConstructor(Context.class).newInstance(context);
+                if (instance instanceof CompoundButton button) return button;
+            } catch (Throwable ignored) {
+            }
+            return new android.widget.Switch(context);
+        }
+
+        private Spinner createMiuixSpinner(Context context) {
+            try {
+                int themeId = resourceId(this, "Theme.DayNight", "style");
+                Context themed = themeId != 0
+                    ? new android.view.ContextThemeWrapper(context, themeId)
+                    : context;
+                int defStyleAttr = resourceId(this, "miuixAppcompatSpinnerStyle", "attr");
+                if (defStyleAttr == 0) defStyleAttr = android.R.attr.spinnerStyle;
+                Class<?> spinnerClass = Class.forName(
+                    "miuix.appcompat.widget.Spinner", false, context.getClassLoader());
+                Object instance = spinnerClass.getConstructor(
+                    Context.class, android.util.AttributeSet.class, int.class, int.class)
+                    .newInstance(themed, null, defStyleAttr, Spinner.MODE_DROPDOWN);
+                if (instance instanceof Spinner spinner) return spinner;
+            } catch (Throwable error) {
+                DiagnosticLog.w("HyperPods-XL", "Miuix spinner unavailable", error);
+            }
+            return new Spinner(context, Spinner.MODE_DROPDOWN);
+        }
+
+        private void resolveStyle(Context context, ViewGroup card, View title) {
+            boolean night = (context.getResources().getConfiguration().uiMode
+                & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+            titleColor = night ? Color.WHITE : 0xFF1A1A1A;
+            mutedColor = night ? 0x99FFFFFF : 0x80000000;
+            if (title instanceof TextView tv) {
+                titleColor = tv.getCurrentTextColor();
+            }
+            int selId = resourceId(this, "headset_control_select_item_text_selected", "color");
+            int unselId = resourceId(this, "headset_control_select_item_text_unselected", "color");
+            if (unselId != 0) mutedColor = context.getColor(unselId);
+            if (selId != 0) {
+                int candidate = context.getColor(selId);
+                if (isChromatic(candidate)) accentColor = candidate;
+            }
+            int cornerId = resourceId(this, "miplay_detail_header_radius", "dimen");
+            float radius = cornerId != 0
+                ? context.getResources().getDimension(cornerId)
+                : 20f * context.getResources().getDisplayMetrics().density;
+            Drawable cardBg = card != null ? card.getBackground() : null;
+            Drawable cloned = cardBg != null && cardBg.getConstantState() != null
+                ? cardBg.getConstantState().newDrawable(context.getResources()).mutate()
+                : null;
+            if (cloned instanceof GradientDrawable gd) {
+                gd.setCornerRadius(radius);
+                setBackground(gd);
+            } else {
+                int bgId = resourceId(this, "circulate_headset_detail_featurecard_background", "color");
+                if (bgId == 0) bgId = resourceId(this, "solid_panel_item_dark_color", "color");
+                GradientDrawable bg = new GradientDrawable();
+                bg.setCornerRadius(radius);
+                bg.setColor(bgId != 0 ? context.getColor(bgId) : (night ? 0x0AFFFFFF : 0x0F000000));
+                setBackground(bg);
+            }
+        }
+
+        private static boolean isChromatic(int color) {
+            int r = Color.red(color), g = Color.green(color), b = Color.blue(color);
+            return Math.max(r, Math.max(g, b)) - Math.min(r, Math.min(g, b)) > 24;
+        }
+
+        void updateState(boolean on, boolean enabled, boolean pending) {
+            this.checked = on;
+            setEnabled(enabled);
+            setClickable(enabled);
+            float targetAlpha = (enabled || pending) ? 1.0f : DISABLED_ALPHA;
+            if (getAlpha() != targetAlpha) setAlpha(targetAlpha);
+            iconView.setTextColor(on ? accentColor : mutedColor);
+            if (switchView != null && switchView.isChecked() != on) {
+                switchView.setChecked(on);
+            }
+        }
+
+        void updateMenuState(int mode, boolean calibrated, boolean enabled, boolean pending,
+                ModeSelectHandler handler) {
+            this.currentMode = mode;
+            this.calibrated = calibrated;
+            if (handler != null) this.modeHandler = handler;
+            setEnabled(enabled);
+            setClickable(enabled);
+            float targetAlpha = (enabled || pending) ? 1.0f : DISABLED_ALPHA;
+            if (getAlpha() != targetAlpha) setAlpha(targetAlpha);
+            boolean active = mode != SpatialWire.MODE_OFF;
+            int tint = active ? accentColor : mutedColor;
+            iconView.setTextColor(tint);
+            if (menuTint != tint) {
+                menuTint = tint;
+                if (spinnerAdapter != null) spinnerAdapter.notifyDataSetChanged();
+            }
+            if (modeSpinner != null && modeSpinner.getSelectedItemPosition() != mode) {
+                updatingSpinner = true;
+                modeSpinner.setSelection(mode, false);
+                modeSpinner.post(() -> updatingSpinner = false);
+            }
+        }
+
+        private String modeLabel(Context context, int mode) {
+            return switch (mode) {
+                case SpatialWire.MODE_FIXED -> HookStrings.get(context, R.string.hook_spatial_fixed);
+                case SpatialWire.MODE_HEAD_TRACKING -> HookStrings.get(context, R.string.hook_spatial_head_tracked);
+                default -> HookStrings.get(context, R.string.hook_spatial_off);
+            };
+        }
+
+        void dismissMenu() {}
     }
 }

@@ -93,10 +93,14 @@ final class NativeControlHost {
             }
             if (host.usesNative(device.getAddress()) && !"hyperpods_spatial".equals(key)) {
                 // The extra MiLink button uses HyperPods' command encoding on the shared socket.
+                ContentProvider endpoint = (ContentProvider) chain.getThisObject();
                 boolean adaptive = "send_command".equals(action) && "air_anc".equals(key)
                     && "04".equals(request.getString("extra_value", ""));
-                ContentProvider endpoint = (ContentProvider) chain.getThisObject();
-                if (!adaptive || !"com.milink.service".equals(endpoint.getCallingPackage())) return chain.proceed();
+                boolean conversation = ("send_command".equals(action) || "get_state".equals(action))
+                    && "hyperpods_conversation".equals(key);
+                if ((!adaptive && !conversation) || !"com.milink.service".equals(endpoint.getCallingPackage())) {
+                    return chain.proceed();
+                }
             }
             // Probe through the original read path, preserving BOTH its provider
             // permission and repository package/signature policy.
@@ -209,6 +213,13 @@ final class NativeControlHost {
             result.putInt("extra_command_state", accepted ? 1 : 0);
             return result;
         }
+        if ("send_command".equals(action) && "hyperpods_conversation".equals(key)) {
+            int value = parseConversationValue(request.getString("extra_value", ""));
+            HubHost hub = HubHost.current();
+            boolean accepted = hub != null && hub.requestConversationFromHost(address, value);
+            result.putInt("extra_command_state", accepted ? 1 : 0);
+            return result;
+        }
         if ("set_state".equals(action)) return result;
         if ("send_command".equals(action)) {
             result.putInt("extra_command_state", 0);
@@ -285,11 +296,31 @@ final class NativeControlHost {
             result.putInt("extra_command_state", accepted ? 1 : 0);
             return result;
         }
+        if ("send_command".equals(action) && "hyperpods_conversation".equals(key)) {
+            int value = parseConversationValue(request.getString("extra_value", ""));
+            boolean accepted = false;
+            if (value == 1 || value == 2) {
+                if (preferences.getBoolean("panel_conversation_available", false) &&
+                    !preferences.getBoolean("panel_conversation_pending", false) && send("conversation", value)) {
+                    accepted = true;
+                } else if (preferences.getBoolean("smart_routing_awake", false)) {
+                    HubHost hub = HubHost.current();
+                    accepted = hub != null && hub.requestConversationFromHost(address, value);
+                }
+            }
+            result.putInt("extra_command_state", accepted ? 1 : 0);
+            return result;
+        }
         if ("send_command".equals(action) && "hyperpods_spatial".equals(key)) {
             String value = request.getString("extra_value", "");
+            int mode = switch (value) {
+                case "00" -> SpatialWire.MODE_OFF;
+                case "01" -> SpatialWire.MODE_FIXED;
+                case "02" -> SpatialWire.MODE_HEAD_TRACKING;
+                default -> -1;
+            };
             HubHost hub = HubHost.current();
-            boolean accepted = hub != null && ("00".equals(value) || "01".equals(value)) &&
-                hub.requestSpatialMode(address, "01".equals(value) ? SpatialWire.MODE_FIXED : SpatialWire.MODE_OFF);
+            boolean accepted = hub != null && mode >= 0 && hub.requestSpatialMode(address, mode);
             result.putInt("extra_command_state", accepted ? 1 : 0);
             return result;
         }
@@ -315,6 +346,10 @@ final class NativeControlHost {
             int value = preferences.getInt("panel_adaptive", -1);
             return value >= 0 && value <= 100 ? String.format(Locale.ROOT, "%02X", value) : "";
         }
+        if ("hyperpods_conversation".equals(key)) {
+            int value = preferences.getInt("panel_conversation", 0);
+            return value == 1 || value == 2 ? String.format(Locale.ROOT, "%02X", value) : "";
+        }
         if ("air_wear_state_format".equals(key)) {
             int count = preferences.getInt("panel_wear_count", -1);
             return count == 2 ? "02" : count == 1 ? "01" : count == 0 ? "00" : "";
@@ -330,6 +365,15 @@ final class NativeControlHost {
             return value == 1 || value == 2 ? String.format(Locale.ROOT, "%02X", value) : "";
         }
         return null;
+    }
+
+    private static int parseConversationValue(String raw) {
+        try {
+            int value = Integer.parseInt(raw == null ? "" : raw, 16);
+            return value == 1 || value == 2 ? value : 0;
+        } catch (NumberFormatException ignored) {
+            return 0;
+        }
     }
 
     private boolean send(String command, int value) {
