@@ -2,7 +2,6 @@ package io.github.leset0ng.hyperpodsxl.hook;
 
 import android.app.Activity;
 import android.app.Dialog;
-import android.app.KeyguardManager;
 import android.app.PendingIntent;
 import android.bluetooth.BluetoothDevice;
 import android.content.BroadcastReceiver;
@@ -16,7 +15,6 @@ import android.view.ViewGroup;
 import android.widget.TextView;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.PowerManager;
 import android.os.Process;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -33,7 +31,6 @@ final class NativeAirPodsDialogAdapter {
     private static final Set<ClassLoader> installed=Collections.newSetFromMap(new WeakHashMap<>());
     private static final Set<String> reported=Collections.synchronizedSet(new HashSet<>());
     private static final ThreadLocal<Intent> creating=new ThreadLocal<>();
-    private static final String ADOPTED="hyperpods_adopted";
     private static final String AIRPODS_CONTROLLER="com.android.bluetooth.ble.app.fastconnect.airpods.MiuiAirPodsFastConnectController";
     private static final String AIRPODS_HELPER="com.android.bluetooth.ble.app.fastconnect.airpods.MiuiAirPodsFastConnectHelper";
     private static final int DISMISSING=1,WAITING=2,FINISH=3,EXIT_MS=320;
@@ -97,12 +94,9 @@ final class NativeAirPodsDialogAdapter {
                 if(isModuleRequest(launch)){
                     request=request(chain.getThisObject(),preferences);
                 }else if(managesLidPopup(launch.getStringExtra("headset_addresses"),preferences,config)){
-                    if(!canAdopt(owner,config)){
-                        DiagnosticLog.i("HyperPods-XL","Skipped ROM AirPods dialog outside its allowed desktop route");
-                        release(owner);
-                        return create.getReturnType()==boolean.class?false:null;
-                    }
-                    request=adopt(launch,preferences);
+                    DiagnosticLog.i("HyperPods-XL","Blocked ROM AirPods dialog for the bound device");
+                    release(owner);
+                    return create.getReturnType()==boolean.class?false:null;
                 }else{
                     request=null;
                 }
@@ -308,28 +302,8 @@ final class NativeAirPodsDialogAdapter {
 
     private static boolean managesLidPopup(String address,SharedPreferences preferences,SharedPreferences config) {
         return preferences instanceof HubReader&&address!=null&&!address.isEmpty()&&address.equalsIgnoreCase(preferences.getString("address",""))
-                &&config.getBoolean("popup_enabled",true);
-    }
-
-    private static boolean canAdopt(Activity activity,SharedPreferences config) {
-        return config.getBoolean("native_popup",true)
-                &&activity.getSystemService(PowerManager.class).isInteractive()
-                &&!activity.getSystemService(KeyguardManager.class).isKeyguardLocked()
-                &&PopupDriver.foreground(activity).desktop();
-    }
-
-    /** A ROM dialog launched before the hub uses the same readings as the module's dialog. */
-    private static Intent adopt(Intent request,SharedPreferences preferences) {
-        for(String key:new String[]{"left","right","box","box_history","charging"})
-            request.putExtra("native_"+key,preferences.getInt("native_"+key,key.equals("charging")?0:-1));
-        request.putExtra("native_connected",preferences.getBoolean("native_connected",false));
-        String name=null;
-        BluetoothDevice device=request.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE,BluetoothDevice.class);
-        try { if(device!=null)name=device.getAlias(); } catch(SecurityException ignored) { }
-        request.putExtra("device_name_over_write",name!=null?name:"AirPods");
-        request.putExtra(ADOPTED,true);
-        DiagnosticLog.i("HyperPods-XL","Showing module state in the ROM's own AirPods dialog for the bound device");
-        return request;
+                &&(config.getBoolean("popup_enabled",true)
+                ||(config.getBoolean(BluetoothAudioWire.VENDOR_SPOOF_PREFERENCE,false)&&config.getBoolean("smart_routing",false)));
     }
     /** Returns true when finish() was replaced by a dialog dismissal that will finish the Activity itself. */
     private static boolean slideOut(Activity activity) {
@@ -412,7 +386,7 @@ final class NativeAirPodsDialogAdapter {
         try {
             Activity activity=(Activity)field(controller,"mActivityContext").get(controller);
             Intent request=activity.getIntent();
-            boolean module=isModuleRequest(request)||request.getBooleanExtra(ADOPTED,false);
+            boolean module=isModuleRequest(request);
             String address=request.getStringExtra("headset_addresses");
             return module&&address!=null&&address.equalsIgnoreCase(preferences.getString("address",""))?request:null;
         } catch(Exception | LinkageError error) { report("request",error); return null; }

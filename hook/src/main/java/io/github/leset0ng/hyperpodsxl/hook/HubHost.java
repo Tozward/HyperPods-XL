@@ -1209,6 +1209,8 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
         product = -1;
         latestProximity = null;
         main.post(() -> {
+            lid.screen(false);
+            lid.screen(true);
             lidPreConnectAttempted = false;
             lidStealthPreWarm = false;
             lastAutoPreConnectAt = Long.MIN_VALUE / 2;
@@ -1228,6 +1230,7 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
             latestProximity = null;
         }
         main.post(() -> {
+            lid.screen(false);
             lidPreConnectAttempted = false;
             lidStealthPreWarm = false;
             lastAutoPreConnectAt = Long.MIN_VALUE / 2;
