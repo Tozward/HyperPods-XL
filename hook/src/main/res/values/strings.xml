@@ -73,4 +73,6 @@
     <string name="hook_smart_routing_moved_to">"Moved to %1$s"</string>
     <string name="hook_smart_routing_moved_other">"Moved to another device"</string>
     <string name="hook_smart_routing_reverse">"Switch back"</string>
+    <string name="hook_place_both_airpods_anc">"Place both AirPods in your ears to use Noise Cancellation"</string>
+    <string name="hook_place_both_airpods_adaptive">"Place both AirPods in your ears to use Adaptive"</string>
 </resources>

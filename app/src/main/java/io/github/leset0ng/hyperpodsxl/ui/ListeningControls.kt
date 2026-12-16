@@ -28,8 +28,10 @@ import io.github.leset0ng.hyperpodsxl.device.DeviceRepository
 import io.github.leset0ng.hyperpodsxl.device.PodsState
 import io.github.leset0ng.hyperpodsxl.i18n.rememberStrings
 import io.github.leset0ng.hyperpodsxl.ui.ios.ListeningIntentState
+import io.github.leset0ng.hyperpodsxl.ui.ios.clearRejectedListeningMode
 import io.github.leset0ng.hyperpodsxl.ui.ios.expireListeningTarget
 import io.github.leset0ng.hyperpodsxl.ui.ios.nextListeningTarget
+import io.github.leset0ng.hyperpodsxl.ui.ios.rejectListeningMode
 import io.github.leset0ng.hyperpodsxl.ui.ios.requestListeningMode
 import io.github.leset0ng.hyperpodsxl.ui.ios.requestListeningStrength
 import io.github.leset0ng.hyperpodsxl.ui.ios.startListeningTarget
@@ -46,6 +48,8 @@ private class MiuixListeningController {
     var intent by mutableStateOf(ListeningIntentState())
     fun mode(value: Int) { intent = requestListeningMode(intent, value) }
     fun strength(value: Int) { intent = requestListeningStrength(intent, value) }
+    fun reject(value: Int) { intent = rejectListeningMode(intent, value) }
+    fun clearReject() { intent = clearRejectedListeningMode(intent) }
 }
 
 private val LocalMiuixListeningController = staticCompositionLocalOf<MiuixListeningController?> { null }
@@ -85,6 +89,13 @@ private fun rememberMiuixListeningController(
             controller.intent = expireListeningTarget(controller.intent, flight, currentState)
         }
     }
+    val rejectedMode = controller.intent.rejectedMode
+    LaunchedEffect(controller, rejectedMode) {
+        if (rejectedMode != null) {
+            delay(2_500)
+            controller.clearReject()
+        }
+    }
     return controller
 }
 
@@ -105,16 +116,22 @@ internal fun ListeningControls(
                 SettingsCatalog.listeningChoices.forEach { choice ->
                     val label = strings(choice.labelRes)
                     val selected = ui.mode == choice.value
-                    val enabled = ui.modeEnabled &&
-                        (choice.value != 1 || !state.offModeBlocked) &&
-                        ((choice.value != 2 && choice.value != 4) || !state.singleEarAncBlocked)
+                    val enabled = ui.modeEnabled && (choice.value != 1 || !state.offModeBlocked)
                     val interaction = remember { MutableInteractionSource() }
                     Column(
                         modifier = Modifier.weight(1f)
                             .selectable(
                                 selected = selected, enabled = enabled, role = Role.RadioButton,
                                 interactionSource = interaction, indication = null,
-                                onClick = { if (!selected) controller.mode(choice.value) },
+                                onClick = {
+                                    if (!selected) {
+                                        if ((choice.value == 2 || choice.value == 4) && state.singleEarAncBlocked) {
+                                            controller.reject(choice.value)
+                                        } else {
+                                            controller.mode(choice.value)
+                                        }
+                                    }
+                                },
                             )
                             .semantics { contentDescription = label }
                             .graphicsLayer { alpha = if (enabled || selected) 1f else .4f },

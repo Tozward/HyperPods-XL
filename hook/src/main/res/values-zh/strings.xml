@@ -73,4 +73,6 @@
     <string name="hook_smart_routing_moved_to">"已移至 %1$s"</string>
     <string name="hook_smart_routing_moved_other">"已移至其他设备"</string>
     <string name="hook_smart_routing_reverse">"切回此设备"</string>
+    <string name="hook_place_both_airpods_anc">"将两侧 AirPods 都放入耳中以使用降噪"</string>
+    <string name="hook_place_both_airpods_adaptive">"将两侧 AirPods 都放入耳中以使用自适应"</string>
 </resources>

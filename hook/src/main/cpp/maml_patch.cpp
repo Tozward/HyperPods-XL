@@ -222,8 +222,7 @@ bool patch2x2(const std::string& in, std::string* output) {
     replaceFirst(out, "<LoopCommand count=\"3\" loopCondition=\"#device_arr_cur_index{4\">",
                  "<LoopCommand count=\"4\" loopCondition=\"#device_arr_cur_index{4\">");
     replaceAll(out, "#device_type[#col]==3,",
-               "(#device_type[#col]==3||#device_type[#col]==60||#device_type[#col]==61||"
-               "#device_type[#col]==62||#device_type[#col]==63),");
+               "(#device_type[#col]==3||#device_type[#col]}59),");
     const std::string typeDecl =
         "<Var name=\"device_type\" type=\"number[]\" size=\"4\" const=\"true\" values=\"-1,-1,-1,-1\" />";
     replaceFirst(out, typeDecl,
@@ -281,17 +280,31 @@ bool patch2x1(const std::string& in, std::string* output) {
     replaceAll(block, "ifelse(#col==0,3,#col==1,4,", "ifelse(#col==1,4,");
     out = out.substr(0, start) + loop + "    " + block + out.substr(originalEnd);
     replaceAll(out, "#device_type_sest8q[#col]==3,",
-               "(#device_type_sest8q[#col]==3||#device_type_sest8q[#col]==60||"
-               "#device_type_sest8q[#col]==61||#device_type_sest8q[#col]==62||"
-               "#device_type_sest8q[#col]==63),");
+               "(#device_type_sest8q[#col]==3||#device_type_sest8q[#col]}59),");
     const std::string typeDecl2x1 =
         "<Var name=\"device_type_sest8q\" type=\"number[]\" size=\"4\" const=\"true\" values=\"-1,-1,-1,-1\" />";
     replaceFirst(out, typeDecl2x1,
                  typeDecl2x1 +
                      "\n    <Var name=\"device_charging_sest8q\" type=\"number[]\" size=\"4\" const=\"true\" "
                      "values=\"0,0,0,0\" />");
+    const std::string iconSrcVar =
+        "<Var name=\"device_icon_src\" type=\"string\" "
+        "expression=\"ifelse(#__darkmode==0,'assets/device.webp','assets/device_dark.webp')\" />";
+    replaceFirst(out, iconSrcVar,
+                 iconSrcVar +
+                     "\n    <Var name=\"device_icon_src_1\" type=\"string\" "
+                     "expression=\"ifelse(#__darkmode==0,'assets/device.webp',ifelse(#device_srcid_1}59,"
+                     "'assets/device_dark21.webp','assets/device_dark.webp'))\" />"
+                     "\n    <Var name=\"device_icon_src_2\" type=\"string\" "
+                     "expression=\"ifelse(#__darkmode==0,'assets/device.webp',ifelse(#device_srcid_2}59,"
+                     "'assets/device_dark21.webp','assets/device_dark.webp'))\" />"
+                     "\n    <Var name=\"device_icon_src_3\" type=\"string\" "
+                     "expression=\"ifelse(#__darkmode==0,'assets/device.webp',ifelse(#device_srcid_3}59,"
+                     "'assets/device_dark21.webp','assets/device_dark.webp'))\" />");
     for (int i = 1; i <= 3; ++i) {
         std::string idx = std::to_string(i);
+        replaceFirst(out, "src=\"@device_icon_src\" srcid=\"#device_srcid_" + idx + "\"",
+                     "src=\"@device_icon_src_" + idx + "\" srcid=\"#device_srcid_" + idx + "\"");
         replaceFirst(out,
                      "ifelse(#device_" + idx + "_level{20,'#F25B5B','#29C84B')",
                      "ifelse(#device_" + idx + "_type}59**#device_charging_sest8q[" + idx +

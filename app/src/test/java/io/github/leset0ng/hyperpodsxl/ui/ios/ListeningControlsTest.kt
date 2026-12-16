@@ -474,52 +474,35 @@ class ListeningControlsTest {
         assertEquals(4, nextListeningTarget(fresh, preReadback)?.value)
     }
 
-    @Test fun singleEarAncSettingDisablesAncWhenWearingOnePod() {
+    @Test fun singleEarAncSettingKeepsModesVisibleAndPromptsOnReject() {
         val base = PodsState(
             connected = true,
             controls = mapOf(0x0d to listOf(3), 0x1b to listOf(2)),
             wearing = Event.Wearing(WearState.IN_EAR, WearState.OUT_OF_EAR),
         )
-        val blocked = listeningPresentation(base, strings = strings)
-        assertTrue(2 in blocked.hiddenModes)
-        assertTrue(4 in blocked.hiddenModes)
-        assertFalse(blocked.canSelectMode(2))
-        assertFalse(blocked.canSelectMode(4))
-        assertTrue(blocked.canSelectMode(1))
-        assertTrue(blocked.canSelectMode(3))
+        val initial = listeningPresentation(base, strings = strings)
+        assertTrue(initial.hiddenModes.isEmpty())
+        assertTrue(initial.canSelectMode(2))
+        assertTrue(initial.canSelectMode(4))
+        assertEquals("", initial.modeNotice)
 
-        val bothInEar = listeningPresentation(
+        val rejectedAnc = rejectListeningMode(ListeningIntentState(), 2)
+        val ancPrompt = listeningPresentation(base, strings = strings, intent = rejectedAnc)
+        assertEquals(3, ancPrompt.mode)
+        assertEquals("将两侧 AirPods 都放入耳中以使用降噪", ancPrompt.modeNotice)
+
+        val rejectedAdaptive = rejectListeningMode(ListeningIntentState(), 4)
+        val adaptivePrompt = listeningPresentation(base, strings = strings, intent = rejectedAdaptive)
+        assertEquals(3, adaptivePrompt.mode)
+        assertEquals("将两侧 AirPods 都放入耳中以使用自适应", adaptivePrompt.modeNotice)
+
+        val cleared = clearRejectedListeningMode(rejectedAdaptive)
+        assertEquals("", listeningPresentation(base, strings = strings, intent = cleared).modeNotice)
+
+        val bothInEar = syncListeningIntent(
+            rejectedAdaptive,
             base.copy(wearing = Event.Wearing(WearState.IN_EAR, WearState.IN_EAR)),
-            strings = strings,
         )
-        assertFalse(2 in bothInEar.hiddenModes)
-        assertFalse(4 in bothInEar.hiddenModes)
-        assertTrue(bothInEar.canSelectMode(2))
-        assertTrue(bothInEar.canSelectMode(4))
-
-        val allowedSingleEar = listeningPresentation(
-            base.copy(controls = mapOf(0x0d to listOf(3), 0x1b to listOf(1))),
-            strings = strings,
-        )
-        assertFalse(2 in allowedSingleEar.hiddenModes)
-        assertFalse(4 in allowedSingleEar.hiddenModes)
-        assertTrue(allowedSingleEar.canSelectMode(2))
-        assertTrue(allowedSingleEar.canSelectMode(4))
-
-        val alreadyAnc = listeningPresentation(
-            base.copy(controls = mapOf(0x0d to listOf(2), 0x1b to listOf(2))),
-            strings = strings,
-        )
-        assertFalse(2 in alreadyAnc.hiddenModes)
-        assertTrue(4 in alreadyAnc.hiddenModes)
-        assertFalse(alreadyAnc.canSelectMode(4))
-
-        val alreadyAdaptive = listeningPresentation(
-            base.copy(controls = mapOf(0x0d to listOf(4), 0x1b to listOf(2))),
-            strings = strings,
-        )
-        assertFalse(4 in alreadyAdaptive.hiddenModes)
-        assertTrue(2 in alreadyAdaptive.hiddenModes)
-        assertFalse(alreadyAdaptive.canSelectMode(2))
+        assertNull(bothInEar.rejectedMode)
     }
 }

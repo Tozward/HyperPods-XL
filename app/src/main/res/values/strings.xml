@@ -621,4 +621,6 @@
     <string name="smart_routing_other_device">"other device"</string>
     <string name="smart_routing_yielded_log">"Audio switched to %1$s"</string>
     <string name="smart_routing_claimed_log">"Reclaimed AirPods audio to this device"</string>
+    <string name="place_both_airpods_anc">"Place both AirPods in your ears to use Noise Cancellation"</string>
+    <string name="place_both_airpods_adaptive">"Place both AirPods in your ears to use Adaptive"</string>
 </resources>

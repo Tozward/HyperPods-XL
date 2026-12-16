@@ -3,6 +3,10 @@ package io.github.leset0ng.hyperpodsxl.protocol
 import io.github.leset0ng.hyperpodsxl.protocol.WidgetBatteryLayout.TYPE_CASE
 import io.github.leset0ng.hyperpodsxl.protocol.WidgetBatteryLayout.TYPE_LEFT
 import io.github.leset0ng.hyperpodsxl.protocol.WidgetBatteryLayout.TYPE_PAIR
+import io.github.leset0ng.hyperpodsxl.protocol.WidgetBatteryLayout.TYPE_PRO_CASE
+import io.github.leset0ng.hyperpodsxl.protocol.WidgetBatteryLayout.TYPE_PRO_LEFT
+import io.github.leset0ng.hyperpodsxl.protocol.WidgetBatteryLayout.TYPE_PRO_PAIR
+import io.github.leset0ng.hyperpodsxl.protocol.WidgetBatteryLayout.TYPE_PRO_RIGHT
 import io.github.leset0ng.hyperpodsxl.protocol.WidgetBatteryLayout.TYPE_RIGHT
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -69,5 +73,16 @@ class WidgetBatteryLayoutTest {
     @Test fun noSlotsOrNoReadingsLeavesTheWidgetAlone() {
         assertTrue(select(0, 80, 40, 60).isEmpty())
         assertTrue(select(3).isEmpty())
+    }
+
+    @Test fun proModelsUseProIconTypes() {
+        assertEquals(
+            listOf(part(TYPE_PRO_LEFT, 80), part(TYPE_PRO_RIGHT, 40), part(TYPE_PRO_CASE, 60)),
+            WidgetBatteryLayout.select(3, 80, 40, 60, 0, pro = true),
+        )
+        assertEquals(
+            listOf(part(TYPE_PRO_PAIR, 40), part(TYPE_PRO_CASE, 60)),
+            WidgetBatteryLayout.select(2, 80, 40, 60, 0, pro = true),
+        )
     }
 }

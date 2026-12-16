@@ -64,7 +64,7 @@ final class WidgetBatteryHost {
         System.arraycopy(EXTRA, 0, all, base, EXTRA.length);
         Object[] row = new Object[all.length];
         for (int i = 0; i < base; i++) row[i] = i == column ? Integer.valueOf(level) : value(cursor, i);
-        fillLayout(row, base, state.readings);
+        fillLayout(row, base, state);
         MatrixCursor copy = new MatrixCursor(all, 1);
         copy.addRow(row);
         cursor.close();
@@ -72,12 +72,14 @@ final class WidgetBatteryHost {
     }
 
     /** Lays the AirPods out for every free-ring count into the hp* columns. */
-    private static void fillLayout(Object[] row, int offset, Map<Integer, Reading> readings) {
+    private static void fillLayout(Object[] row, int offset, HubBundles.State state) {
+        Map<Integer, Reading> readings = state.readings;
+        boolean pro = HeadsetModels.of(state.control.model, state.product) == HeadsetModels.AIRPODS_PRO_3;
         int left = level(readings, 4), right = level(readings, 2), box = level(readings, 8);
         int charging = (charging(readings, 4) ? 1 : 0) | (charging(readings, 2) ? 2 : 0) | (charging(readings, 8) ? 4 : 0);
         int index = offset;
         for (int slots : SLOTS) {
-            List<WidgetBatteryPart> parts = WidgetBatteryLayout.select(slots, left, right, box, charging);
+            List<WidgetBatteryPart> parts = WidgetBatteryLayout.select(slots, left, right, box, charging, pro);
             for (int i = 0; i < slots; i++) {
                 WidgetBatteryPart part = i < parts.size() ? parts.get(i) : null;
                 row[index++] = Integer.valueOf(part == null ? -1 : part.getType());

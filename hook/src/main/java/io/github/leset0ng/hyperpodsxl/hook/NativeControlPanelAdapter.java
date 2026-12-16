@@ -122,6 +122,8 @@ final class NativeControlPanelAdapter {
         long optimisticUntil;
         int optimisticAdaptive = -1;
         long optimisticAdaptiveUntil;
+        CharSequence originalTitleText;
+        Runnable restoreTitleTask;
         Panel(View detail, View adaptive, String address, ViewGroup card) {
             this.detail = new WeakReference<>(detail);
             this.card = new WeakReference<>(card);
@@ -690,8 +692,14 @@ final class NativeControlPanelAdapter {
             if (detail == null || (!standby && !(smartAwake && freshTarget(panel.address)) && (confirmedMode(detail) == 0 || !fresh(panel.address))) ||
                 now - panel.lastRequest < 250) return;
             if (!standby && !smartAwake && preferences.getBoolean("panel_anc_pending", false)) return;
+            if ((targetMode == 2 || targetMode == 4) && isSingleEarAncBlocked()) {
+                int currentMode = panel.lastMode > 0 ? panel.lastMode : effectiveMode(panel, confirmedMode(detail));
+                bounceModeAndWarn(panel, detail, clicked, currentMode, targetMode, standby);
+                return;
+            }
             if (panel.optimisticMode == 0 && preferences.getInt("panel_anc", 0) == targetMode &&
                 !preferences.getBoolean("panel_anc_pending", false)) return;
+            restoreTitleNotice(panel, detail);
             panel.lastRequest = now;
             panel.optimisticMode = targetMode;
             panel.optimisticUntil = now + 8_000L;
@@ -725,6 +733,75 @@ final class NativeControlPanelAdapter {
             }
         } catch (ReflectiveOperationException | RuntimeException error) {
             DiagnosticLog.w("HyperPods-XL", "Native listening control unavailable", error);
+        }
+    }
+
+    private boolean isSingleEarAncBlocked() {
+        return preferences.getInt("panel_one_bud_anc", 0) == 2 &&
+            preferences.getInt("panel_wear_count", -1) == 1;
+    }
+
+    private void restoreTitleNotice(Panel panel, View detail) {
+        if (panel.restoreTitleTask != null) {
+            main.removeCallbacks(panel.restoreTitleTask);
+            panel.restoreTitleTask = null;
+        }
+        if (panel.originalTitleText == null || detail == null) return;
+        int titleId = resourceId(detail, "anc_card_text", "id");
+        View title = titleId == 0 ? null : detail.findViewById(titleId);
+        if (title instanceof TextView tv) {
+            tv.setText(panel.originalTitleText);
+        }
+        panel.originalTitleText = null;
+    }
+
+    private void bounceModeAndWarn(Panel panel, View detail, View clicked, int previousMode, int targetMode, boolean standby) {
+        clicked.performHapticFeedback(HapticFeedbackConstants.REJECT);
+        ViewGroup card = panel.card.get();
+        if (card != null && previousMode != 0 && previousMode != targetMode) {
+            if (previousMode == 4) {
+                AdaptiveExpandedView slider = panel.expandedView == null ? null : panel.expandedView.get();
+                if (slider != null && slider.getParent() == card) {
+                    float nudge = 10f * slider.getResources().getDisplayMetrics().density;
+                    slider.animate().cancel();
+                    slider.animate().translationX(nudge).setDuration(90L)
+                        .withEndAction(() -> slider.animate().translationX(0f).setDuration(180L).start())
+                        .start();
+                }
+            } else {
+                setNativeItemsVisible(panel, false);
+                AdaptiveExpandedView slider = ensureExpandedView(card, panel);
+                slider.updateState(-1, true, false, standby);
+                setExpandedVisible(card, panel, true);
+                slider.animateSlotBounce(visualSlotIndex(previousMode), visualSlotIndex(targetMode), () -> {
+                    if (panel.lastMode == 4) return;
+                    setExpandedVisible(card, panel, false);
+                    setNativeItemsVisible(panel, true);
+                    View adp = panel.adaptive.get();
+                    if (adp != null) adp.setVisibility(View.VISIBLE);
+                });
+            }
+        }
+        int titleId = resourceId(detail, "anc_card_text", "id");
+        View title = titleId == 0 ? null : detail.findViewById(titleId);
+        if (title instanceof TextView tv) {
+            if (panel.originalTitleText == null) {
+                panel.originalTitleText = tv.getText();
+            }
+            if (panel.restoreTitleTask != null) {
+                main.removeCallbacks(panel.restoreTitleTask);
+            }
+            int msgRes = targetMode == 4 ? R.string.hook_place_both_airpods_adaptive : R.string.hook_place_both_airpods_anc;
+            tv.setMaxLines(2);
+            tv.setText(HookStrings.get(detail.getContext(), msgRes));
+            panel.restoreTitleTask = () -> {
+                panel.restoreTitleTask = null;
+                if (panel.originalTitleText != null && detail.isAttachedToWindow()) {
+                    tv.setText(panel.originalTitleText);
+                }
+                panel.originalTitleText = null;
+            };
+            main.postDelayed(panel.restoreTitleTask, 2_500L);
         }
     }
 
@@ -1280,6 +1357,52 @@ final class NativeControlPanelAdapter {
             cancelTransition();
             transitionProgress = expanded ? 1f : 0f;
             invalidate();
+        }
+
+        void animateSlotBounce(int fromSlot, int toSlot, Runnable onFinished) {
+            cancelTransition();
+            transitionProgress = 0f;
+            slotSwitching = true;
+            transitionSlotIndex = fromSlot;
+            thumbSlotPos = (float) fromSlot;
+            invalidate();
+            Runnable start = () -> {
+                float peak = fromSlot + (toSlot - fromSlot) * 0.65f;
+                transitionAnimator = ValueAnimator.ofFloat((float) fromSlot, peak, (float) fromSlot);
+                transitionAnimator.setDuration(300L);
+                transitionAnimator.setInterpolator(transitionInterpolator);
+                transitionAnimator.addUpdateListener(anim -> {
+                    thumbSlotPos = (float) anim.getAnimatedValue();
+                    invalidate();
+                });
+                transitionAnimator.addListener(new AnimatorListenerAdapter() {
+                    private boolean cancelled = false;
+
+                    @Override
+                    public void onAnimationCancel(Animator animation) {
+                        cancelled = true;
+                        slotSwitching = false;
+                    }
+
+                    @Override
+                    public void onAnimationEnd(Animator animation) {
+                        transitionAnimator = null;
+                        slotSwitching = false;
+                        thumbSlotPos = fromSlot;
+                        if (!cancelled && onFinished != null) onFinished.run();
+                    }
+                });
+                transitionAnimator.start();
+            };
+            if (getWidth() <= 0) {
+                post(() -> {
+                    if (isAttachedToWindow() && getVisibility() == View.VISIBLE && slotSwitching && transitionAnimator == null) {
+                        start.run();
+                    }
+                });
+            } else {
+                start.run();
+            }
         }
 
         void animateSlotSwitch(int fromSlot, int toSlot, Runnable onFinished) {

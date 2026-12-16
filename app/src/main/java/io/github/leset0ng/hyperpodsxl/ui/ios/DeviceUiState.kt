@@ -48,14 +48,12 @@ internal fun listeningPresentation(
         strength = strength,
         strengthEnabled = interactive && mode == 4 && strength != null,
         pending = pending,
-        hiddenModes = buildSet {
-            if (mode == 4 || state.offModeBlocked) add(1)
-            if (state.singleEarAncBlocked) {
-                if (mode != 2) add(2)
-                if (mode != 4) add(4)
-            }
-        },
+        hiddenModes = if (mode == 4 || state.offModeBlocked) setOf(1) else emptySet(),
         modeNotice = when {
+            intent != null && intent.rejectedMode == 2 && state.singleEarAncBlocked ->
+                strings(R.string.place_both_airpods_anc)
+            intent != null && intent.rejectedMode == 4 && state.singleEarAncBlocked ->
+                strings(R.string.place_both_airpods_adaptive)
             intent != null && intent.modeFailure != 0 -> strings(intent.modeFailure)
             commonNotice.isNotBlank() -> commonNotice
             modeFailed -> strings(R.string.listening_update_failed)
@@ -98,9 +96,16 @@ internal data class ListeningIntentState(
     val inFlight: ListeningFlight? = null,
     val modeFailure: Int = 0,
     val strengthFailure: Int = 0,
+    val rejectedMode: Int? = null,
 ) {
     val hasWork get() = mode != null || strength != null || inFlight != null
 }
+
+internal fun rejectListeningMode(intent: ListeningIntentState, mode: Int): ListeningIntentState =
+    if (mode == 2 || mode == 4) intent.copy(rejectedMode = mode) else intent
+
+internal fun clearRejectedListeningMode(intent: ListeningIntentState): ListeningIntentState =
+    if (intent.rejectedMode == null) intent else intent.copy(rejectedMode = null)
 
 internal fun requestListeningMode(intent: ListeningIntentState, mode: Int): ListeningIntentState {
     if (IosListeningChoices.none { it.value == mode }) return intent
@@ -109,7 +114,7 @@ internal fun requestListeningMode(intent: ListeningIntentState, mode: Int): List
         serial = serial,
         mode = ListeningTarget(0x0d, mode, serial),
         strength = if (mode == 4) ListeningTarget(0x2e, 50, serial) else null,
-        modeFailure = 0, strengthFailure = 0,
+        modeFailure = 0, strengthFailure = 0, rejectedMode = null,
     )
 }
 
@@ -120,7 +125,7 @@ internal fun requestListeningStrength(intent: ListeningIntentState, value: Int):
         serial = serial,
         mode = intent.mode?.let { if (it.value == 4) it.copy(serial = serial) else it },
         strength = ListeningTarget(0x2e, value, serial),
-        modeFailure = 0, strengthFailure = 0,
+        modeFailure = 0, strengthFailure = 0, rejectedMode = null,
     )
 }
 
@@ -156,7 +161,7 @@ internal fun syncListeningIntent(intent: ListeningIntentState, state: PodsState)
         modeFailure = if (intent.mode != null) R.string.earbuds_disconnected_retry else intent.modeFailure,
         strengthFailure = if (intent.mode == null && intent.strength != null) R.string.earbuds_disconnected_retry else intent.strengthFailure,
     )
-    var next = intent
+    var next = if (!state.singleEarAncBlocked && intent.rejectedMode != null) intent.copy(rejectedMode = null) else intent
     intent.inFlight?.let { flight ->
         val pending = flight.target.control in state.pending
         val updated = flight.copy(sawPending = flight.sawPending || pending)

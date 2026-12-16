@@ -618,4 +618,6 @@
     <string name="smart_routing_other_device">"其他设备"</string>
     <string name="smart_routing_yielded_log">"音频已切换至 %1$s"</string>
     <string name="smart_routing_claimed_log">"已将 AirPods 音频接管至本机"</string>
+    <string name="place_both_airpods_anc">"将两侧 AirPods 都放入耳中以使用降噪"</string>
+    <string name="place_both_airpods_adaptive">"将两侧 AirPods 都放入耳中以使用自适应"</string>
 </resources>

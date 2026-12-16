@@ -24,6 +24,10 @@ object WidgetBatteryLayout {
     const val TYPE_RIGHT = 61
     const val TYPE_CASE = 62
     const val TYPE_PAIR = 63
+    const val TYPE_PRO_LEFT = 64
+    const val TYPE_PRO_RIGHT = 65
+    const val TYPE_PRO_CASE = 66
+    const val TYPE_PRO_PAIR = 67
     /** Earbuds this close read as one level, as the control center card decides. */
     const val MERGE_DIFF = 5
     const val UNKNOWN = -1
@@ -34,8 +38,20 @@ object WidgetBatteryLayout {
      * @param charging bit 0 left, bit 1 right, bit 2 box
      */
     @JvmStatic
-    fun select(freeSlots: Int, left: Int, right: Int, box: Int, charging: Int): List<WidgetBatteryPart> {
+    @JvmOverloads
+    fun select(
+        freeSlots: Int,
+        left: Int,
+        right: Int,
+        box: Int,
+        charging: Int,
+        pro: Boolean = false,
+    ): List<WidgetBatteryPart> {
         if (freeSlots <= 0) return emptyList()
+        val tLeft = if (pro) TYPE_PRO_LEFT else TYPE_LEFT
+        val tRight = if (pro) TYPE_PRO_RIGHT else TYPE_RIGHT
+        val tCase = if (pro) TYPE_PRO_CASE else TYPE_CASE
+        val tPair = if (pro) TYPE_PRO_PAIR else TYPE_PAIR
         val hasLeft = left in 0..100
         val hasRight = right in 0..100
         val hasBox = box in 0..100
@@ -43,19 +59,23 @@ object WidgetBatteryLayout {
         val rightCharging = charging and 2 != 0
         val boxCharging = charging and 4 != 0
         val alike = hasLeft && hasRight && abs(left - right) <= MERGE_DIFF && leftCharging == rightCharging
-        val case = if (hasBox) WidgetBatteryPart(TYPE_CASE, box, boxCharging) else null
-        val pair = pair(left, right, hasLeft, hasRight, leftCharging, rightCharging)
+        val case = if (hasBox) WidgetBatteryPart(tCase, box, boxCharging) else null
+        val pair = pair(tPair, left, right, hasLeft, hasRight, leftCharging, rightCharging)
         // Only one earbud out, or only one with a reading: that side shows on its own.
         val out = (if (hasLeft && !leftCharging) 1 else 0) + (if (hasRight && !rightCharging) 1 else 0)
         val single = out == 1 || hasLeft != hasRight
-        val earbud = if (single) singleOut(left, right, hasLeft, hasRight, leftCharging, rightCharging) else pair
+        val earbud = if (single) {
+            singleOut(tLeft, tRight, tPair, left, right, hasLeft, hasRight, leftCharging, rightCharging)
+        } else {
+            pair
+        }
 
         if (freeSlots >= 3) {
             val parts = ArrayList<WidgetBatteryPart>(3)
             if (alike) parts += pair!!
             else {
-                if (hasLeft) parts += WidgetBatteryPart(TYPE_LEFT, left, leftCharging)
-                if (hasRight) parts += WidgetBatteryPart(TYPE_RIGHT, right, rightCharging)
+                if (hasLeft) parts += WidgetBatteryPart(tLeft, left, leftCharging)
+                if (hasRight) parts += WidgetBatteryPart(tRight, right, rightCharging)
             }
             if (case != null) parts += case
             return parts
@@ -69,24 +89,26 @@ object WidgetBatteryLayout {
 
     /** Both earbuds on one ring: the lower reading, charging if either charges. */
     private fun pair(
+        typePair: Int,
         left: Int, right: Int, hasLeft: Boolean, hasRight: Boolean,
         leftCharging: Boolean, rightCharging: Boolean,
     ): WidgetBatteryPart? = when {
-        hasLeft && hasRight -> WidgetBatteryPart(TYPE_PAIR, minOf(left, right), leftCharging || rightCharging)
-        hasLeft -> WidgetBatteryPart(TYPE_PAIR, left, leftCharging)
-        hasRight -> WidgetBatteryPart(TYPE_PAIR, right, rightCharging)
+        hasLeft && hasRight -> WidgetBatteryPart(typePair, minOf(left, right), leftCharging || rightCharging)
+        hasLeft -> WidgetBatteryPart(typePair, left, leftCharging)
+        hasRight -> WidgetBatteryPart(typePair, right, rightCharging)
         else -> null
     }
 
     /** The earbud out of the case, or the only earbud with a reading. */
     private fun singleOut(
+        typeLeft: Int, typeRight: Int, typePair: Int,
         left: Int, right: Int, hasLeft: Boolean, hasRight: Boolean,
         leftCharging: Boolean, rightCharging: Boolean,
     ): WidgetBatteryPart? = when {
-        hasLeft && !hasRight -> WidgetBatteryPart(TYPE_LEFT, left, leftCharging)
-        hasRight && !hasLeft -> WidgetBatteryPart(TYPE_RIGHT, right, rightCharging)
-        hasLeft && hasRight && !leftCharging -> WidgetBatteryPart(TYPE_LEFT, left, false)
-        hasLeft && hasRight && !rightCharging -> WidgetBatteryPart(TYPE_RIGHT, right, false)
-        else -> pair(left, right, hasLeft, hasRight, leftCharging, rightCharging)
+        hasLeft && !hasRight -> WidgetBatteryPart(typeLeft, left, leftCharging)
+        hasRight && !hasLeft -> WidgetBatteryPart(typeRight, right, rightCharging)
+        hasLeft && hasRight && !leftCharging -> WidgetBatteryPart(typeLeft, left, false)
+        hasLeft && hasRight && !rightCharging -> WidgetBatteryPart(typeRight, right, false)
+        else -> pair(typePair, left, right, hasLeft, hasRight, leftCharging, rightCharging)
     }
 }

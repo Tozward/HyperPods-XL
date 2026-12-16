@@ -50,10 +50,16 @@ std::mutex lock;
 bool hooked;
 std::atomic<bool> ready{false};
 
-const char* kIcons[8] = {"assets/device_60.webp", "assets/device_dark_60.webp",
-                         "assets/device_61.webp", "assets/device_dark_61.webp",
-                         "assets/device_62.webp", "assets/device_dark_62.webp",
-                         "assets/device_63.webp", "assets/device_dark_63.webp"};
+const char* kIcons[24] = {
+    "assets/device_60.webp", "assets/device_dark_60.webp", "assets/device_dark21_60.webp",
+    "assets/device_61.webp", "assets/device_dark_61.webp", "assets/device_dark21_61.webp",
+    "assets/device_62.webp", "assets/device_dark_62.webp", "assets/device_dark21_62.webp",
+    "assets/device_63.webp", "assets/device_dark_63.webp", "assets/device_dark21_63.webp",
+    "assets/device_64.webp", "assets/device_dark_64.webp", "assets/device_dark21_64.webp",
+    "assets/device_65.webp", "assets/device_dark_65.webp", "assets/device_dark21_65.webp",
+    "assets/device_66.webp", "assets/device_dark_66.webp", "assets/device_dark21_66.webp",
+    "assets/device_67.webp", "assets/device_dark_67.webp", "assets/device_dark21_67.webp",
+};
 
 bool same(const char* name, size_t len, const char* expected) {
     size_t n = strlen(expected);
@@ -77,7 +83,7 @@ bool replace(Bytes24* out, const void* data, size_t size) {
 }
 
 const uint8_t* icon_for(const char* name, size_t name_len, size_t* size) {
-    for (int i = 0; i < 8; ++i)
+    for (int i = 0; i < 24; ++i)
         if (same(name, name_len, kIcons[i])) {
             *size = icons::kSizes[i];
             return icons::kAll[i];

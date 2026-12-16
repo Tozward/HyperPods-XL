@@ -25,6 +25,8 @@ private class ListeningIntentController {
     var intent by mutableStateOf(ListeningIntentState())
     fun mode(value: Int) { intent = requestListeningMode(intent, value) }
     fun strength(value: Int) { intent = requestListeningStrength(intent, value) }
+    fun reject(value: Int) { intent = rejectListeningMode(intent, value) }
+    fun clearReject() { intent = clearRejectedListeningMode(intent) }
 }
 
 private val LocalListeningIntentController = staticCompositionLocalOf<ListeningIntentController?> { null }
@@ -64,6 +66,13 @@ private fun rememberListeningIntentController(
             controller.intent = expireListeningTarget(controller.intent, flight, latestState)
         }
     }
+    val rejectedMode = controller.intent.rejectedMode
+    LaunchedEffect(controller, rejectedMode) {
+        if (rejectedMode != null) {
+            delay(2_500)
+            controller.clearReject()
+        }
+    }
     return controller
 }
 
@@ -81,7 +90,9 @@ internal fun ListeningControls(
         items = IosListeningChoices.map { it.value to strings(it.labelRes) },
         selected = ui.mode,
         onSelected = { requested ->
-            if (ui.canSelectMode(requested)) {
+            if ((requested == 2 || requested == 4) && state.singleEarAncBlocked) {
+                controller.reject(requested)
+            } else if (ui.canSelectMode(requested)) {
                 controller.mode(requested)
             }
         },
