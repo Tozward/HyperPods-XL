@@ -3,25 +3,51 @@ package io.github.leset0ng.hyperpodsxl.hook;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.DrawableWrapper;
 import android.graphics.drawable.InsetDrawable;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.Parcel;
+import android.os.Parcelable;
 import android.util.Log;
+import android.view.View;
+import android.widget.ImageView;
 import io.github.libxposed.api.XposedModule;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.WeakHashMap;
 
 /** Replaces the camera-grip and bound AirPods icons used by the SystemUI Device Center card. */
 final class DeviceCenterIconHook {
     private static final String TAG = "HyperPods-XL";
     private static final String COMPANION = "miui.systemui.devicecenter.devices.DeviceInfoWrapper$Companion";
+    private static final String ITEM_VIEW_HOLDER = "miui.systemui.controlcenter.panel.main.devicecenter.devices.DeviceItemViewHolder";
+    private static final String CARD_CONTROLLER = "miui.systemui.controlcenter.panel.main.devicecenter.devices.DeviceCenterCardController";
+    private static final String DEVICE_CENTER_CONTROLLER = "miui.systemui.devicecenter.DeviceCenterController";
+    private static final String BATTERY_INFO_CLASS = "com.miui.circulate.device.api.BatteryInfo";
+    private static final int MERGE_DIFF_THRESHOLD = 5;
     private static final String TARGET_TYPE = "camera";
     private static final String TARGET_HANDLE = "handle";
     private static final String TARGET_CAMERA = "camera";
     private static final Object ARTWORK_LOCK = new Object();
     private static volatile SharedPreferences deviceState;
-    private static String cachedArtworkName;
-    private static Drawable.ConstantState cachedArtwork;
+    private static volatile HubReader hubReader;
+    private static volatile boolean hubListenerRegistered;
+    private static final Map<String, Drawable.ConstantState> ARTWORK_CACHE = new HashMap<>();
+    private static final Map<Object, List<?>> RAW_LISTS = Collections.synchronizedMap(new WeakHashMap<>());
+    private static final Map<Object, Object> ORIGINAL_WRAPPERS = Collections.synchronizedMap(new WeakHashMap<>());
+    private static final Map<Object, Boolean> PART_CHARGING = Collections.synchronizedMap(new WeakHashMap<>());
     private static final java.util.Set<ClassLoader> INSTALLED =
         java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
     private static final java.util.Set<Class<?>> HOOKED_COMPANIONS =
@@ -36,10 +62,13 @@ final class DeviceCenterIconHook {
         synchronized (INSTALLED) { INSTALLED.clear(); }
         synchronized (HOOKED_COMPANIONS) { HOOKED_COMPANIONS.clear(); }
         synchronized (ARTWORK_LOCK) {
-            cachedArtworkName = null;
-            cachedArtwork = null;
+            ARTWORK_CACHE.clear();
         }
+        RAW_LISTS.clear();
+        ORIGINAL_WRAPPERS.clear();
+        PART_CHARGING.clear();
         deviceState = null;
+        hubReader = null;
         unhookClassLoading();
     }
 
@@ -111,6 +140,411 @@ final class DeviceCenterIconHook {
             DiagnosticLog.w(TAG, "Device Center drawable hook target unavailable");
         } else {
             module.log(Log.INFO, TAG, "Hooked DeviceInfoWrapper$Companion (" + candidates + ") in " + loader);
+        }
+        hookItemBatteryCharging(module, loader);
+        hookCardControllerMultiBattery(module, loader);
+    }
+
+    private static void hookCardControllerMultiBattery(XposedModule module, ClassLoader loader) {
+        Class<?> cardController = findClass(loader, CARD_CONTROLLER);
+        Class<?> dcController = findClass(loader, DEVICE_CENTER_CONTROLLER);
+        Class<?> batteryInfoType = findClass(loader, BATTERY_INFO_CLASS);
+        if (cardController == null || dcController == null || batteryInfoType == null) return;
+
+        try {
+            Method getContext = cardController.getMethod("getContext");
+            Field pendingField = cardController.getDeclaredField("pendingUpdateList");
+            pendingField.setAccessible(true);
+
+            Method onListChanged = cardController.getDeclaredMethod("onDeviceListChanged", List.class);
+            onListChanged.setAccessible(true);
+            module.hook(onListChanged).intercept(chain -> {
+                if (!ReloadLifecycle.isActive()) return chain.proceed();
+                Object controller = chain.getThisObject();
+                Object arg = chain.getArg(0);
+                if (controller != null && arg instanceof List<?> list) {
+                    RAW_LISTS.put(controller, new ArrayList<>(list));
+                    Context ctx = (Context) getContext.invoke(controller);
+                    List<?> expanded = expandDeviceList(ctx, list, batteryInfoType);
+                    return chain.proceed(new Object[] { expanded });
+                }
+                return chain.proceed();
+            });
+
+            Method handleUpdateList = cardController.getDeclaredMethod("handleUpdateList", boolean.class);
+            handleUpdateList.setAccessible(true);
+            ensureHubRefreshListener(handleUpdateList);
+            module.hook(handleUpdateList).intercept(chain -> {
+                if (!ReloadLifecycle.isActive()) return chain.proceed();
+                Object controller = chain.getThisObject();
+                if (controller != null) {
+                    List<?> raw = RAW_LISTS.get(controller);
+                    if (raw == null) {
+                        Object cur = pendingField.get(controller);
+                        if (cur instanceof List<?> curList) {
+                            raw = curList;
+                            RAW_LISTS.put(controller, new ArrayList<>(curList));
+                        }
+                    }
+                    if (raw != null) {
+                        Context ctx = (Context) getContext.invoke(controller);
+                        pendingField.set(controller, expandDeviceList(ctx, raw, batteryInfoType));
+                    }
+                }
+                return chain.proceed();
+            });
+
+            for (Method method : dcController.getDeclaredMethods()) {
+                if (!"deviceClick".equals(method.getName()) || method.getParameterCount() < 1) continue;
+                method.setAccessible(true);
+                module.hook(method).intercept(chain -> {
+                    if (!ReloadLifecycle.isActive()) return chain.proceed();
+                    Object wrapper = chain.getArg(0);
+                    Object original = wrapper == null ? null : ORIGINAL_WRAPPERS.get(wrapper);
+                    if (original != null) {
+                        Object[] args = new Object[chain.getArgs().size()];
+                        for (int i = 0; i < args.length; i++) args[i] = chain.getArg(i);
+                        args[0] = original;
+                        return chain.proceed(args);
+                    }
+                    return chain.proceed();
+                });
+                break;
+            }
+            DiagnosticLog.i(TAG, "Device Center multi-battery circle hook ready");
+        } catch (Throwable error) {
+            DiagnosticLog.w(TAG, "Device Center multi-battery circle hook failed", error);
+        }
+    }
+
+    private static void ensureHubRefreshListener(Method handleUpdateList) {
+        if (hubListenerRegistered) return;
+        hubListenerRegistered = true;
+        HubReader reader = hubReader;
+        if (reader == null) {
+            reader = HubReader.remote();
+            hubReader = reader;
+        }
+        Handler main = new Handler(Looper.getMainLooper());
+        SharedPreferences.OnSharedPreferenceChangeListener listener = (prefs, key) -> {
+            if (!ReloadLifecycle.isActive()) return;
+            if (key != null && !key.startsWith("native_") && !"enabled".equals(key)
+                && !"device_center_multi_battery".equals(key) && !"model".equals(key)
+                && !"panel_product".equals(key)) {
+                return;
+            }
+            main.post(() -> {
+                if (!ReloadLifecycle.isActive()) return;
+                List<Object> controllers;
+                synchronized (RAW_LISTS) {
+                    controllers = new ArrayList<>(RAW_LISTS.keySet());
+                }
+                for (Object controller : controllers) {
+                    try {
+                        handleUpdateList.invoke(controller, false);
+                    } catch (Throwable ignored) { }
+                }
+            });
+        };
+        reader.registerOnSharedPreferenceChangeListener(listener);
+        SharedPreferences statePrefs = deviceState;
+        if (statePrefs != null) {
+            statePrefs.registerOnSharedPreferenceChangeListener(listener);
+        }
+        ReloadLifecycle.add(() -> {
+            hubListenerRegistered = false;
+            if (statePrefs != null) {
+                try { statePrefs.unregisterOnSharedPreferenceChangeListener(listener); } catch (Throwable ignored) {}
+            }
+        });
+    }
+
+    private static List<?> expandDeviceList(Context host, List<?> list, Class<?> batteryInfoType) {
+        SharedPreferences prefs = deviceState;
+        if (host == null || list == null || list.isEmpty() || prefs == null
+            || !prefs.getBoolean("enabled", false)
+            || !prefs.getBoolean("device_center_multi_battery", false)) {
+            return list;
+        }
+        String boundAddress = prefs.getString("address", "");
+        if (boundAddress == null || boundAddress.isEmpty()) return list;
+        String boundName = prefs.getString("name", "");
+        String baseArtwork = HeadsetModels.of(prefs.getString("model", ""),
+            prefs.getInt("panel_product", -1)).artwork;
+
+        List<Object> out = new ArrayList<>(list.size() + 2);
+        for (Object wrapper : list) {
+            if (wrapper == null) continue;
+            Object deviceInfo = invoke(wrapper, "getDeviceInfo");
+            if (deviceInfo == null || !isBoundHeadset(deviceInfo, host, boundAddress, boundName)) {
+                out.add(wrapper);
+                continue;
+            }
+            int[] values = readHeadsetBatteries(wrapper);
+            int left = values[0], right = values[1], box = values[2];
+            boolean leftChg = values[3] == 1, rightChg = values[4] == 1, boxChg = values[5] == 1;
+
+            boolean hasLeft = left >= 0;
+            boolean hasRight = right >= 0;
+            boolean hasBox = box >= 0;
+            if (!hasLeft && !hasRight && !hasBox) {
+                out.add(wrapper);
+                continue;
+            }
+
+            boolean mergeBuds = hasLeft && hasRight
+                && Math.abs(left - right) <= MERGE_DIFF_THRESHOLD
+                && leftChg == rightChg;
+            List<BatteryPart> parts = new ArrayList<>(3);
+            if (mergeBuds) {
+                parts.add(new BatteryPart("pair", "_pair", Math.min(left, right), leftChg, 1));
+            } else {
+                if (hasLeft) parts.add(new BatteryPart("left", "_left", left, leftChg, 2));
+                if (hasRight) parts.add(new BatteryPart("right", "_right", right, rightChg, 3));
+            }
+            if (hasBox) parts.add(new BatteryPart("case", "_case", box, boxChg, 4));
+
+            for (BatteryPart part : parts) {
+                Object clonedWrapper = buildPartWrapper(host, wrapper, deviceInfo, batteryInfoType, baseArtwork, part);
+                if (clonedWrapper != null) {
+                    ORIGINAL_WRAPPERS.put(clonedWrapper, wrapper);
+                    PART_CHARGING.put(clonedWrapper, part.charging);
+                    out.add(clonedWrapper);
+                }
+            }
+        }
+        return out;
+    }
+
+    private static int[] readHeadsetBatteries(Object wrapper) {
+        HubReader reader = hubReader;
+        if (reader == null) {
+            reader = HubReader.remote();
+            hubReader = reader;
+        }
+        int left = validLevel(reader.getInt("native_left", -1));
+        int right = validLevel(reader.getInt("native_right", -1));
+        int box = validLevel(reader.getInt("native_box", -1));
+        int charging = reader.getInt("native_charging", 0);
+        int leftChg = (charging & 1) != 0 ? 1 : 0;
+        int rightChg = (charging & 2) != 0 ? 1 : 0;
+        int boxChg = (charging & 4) != 0 ? 1 : 0;
+
+        if (left < 0 && right < 0 && box < 0) {
+            Object rawValues = invoke(wrapper, "getBatteryValues");
+            if (rawValues instanceof Double[] arr && arr.length >= 3) {
+                if (arr[0] != null) box = validLevel((int) Math.round(arr[0]));
+                if (arr[1] != null) left = validLevel((int) Math.round(arr[1]));
+                if (arr[2] != null) right = validLevel((int) Math.round(arr[2]));
+            }
+        }
+        return new int[] { left, right, box, leftChg, rightChg, boxChg };
+    }
+
+    private static int validLevel(int level) {
+        return level >= 0 && level <= 100 ? level : -1;
+    }
+
+    private static Object buildPartWrapper(
+        Context host,
+        Object origWrapper,
+        Object origInfo,
+        Class<?> batteryInfoType,
+        String baseArtwork,
+        BatteryPart part
+    ) {
+        try {
+            Parcel parcel = Parcel.obtain();
+            Object clonedInfo;
+            try {
+                ((Parcelable) origInfo).writeToParcel(parcel, 0);
+                parcel.setDataPosition(0);
+                @SuppressWarnings("unchecked")
+                Parcelable.Creator<Object> creator = (Parcelable.Creator<Object>) origInfo.getClass().getField("CREATOR").get(null);
+                clonedInfo = creator.createFromParcel(parcel);
+            } finally {
+                parcel.recycle();
+            }
+
+            Method ofMultiple = batteryInfoType.getMethod("ofMultiple", double[].class);
+            Object partBattery = ofMultiple.invoke(null, new Object[] { new double[] { part.level, part.level, part.level } });
+
+            Field infoIdField = clonedInfo.getClass().getDeclaredField("id");
+            infoIdField.setAccessible(true);
+            String origId = (String) infoIdField.get(clonedInfo);
+            infoIdField.set(clonedInfo, (origId == null ? "" : origId) + "#hp_" + part.suffix + (part.charging ? "_c" : ""));
+
+            Field infoBatteryField = clonedInfo.getClass().getDeclaredField("battery");
+            infoBatteryField.setAccessible(true);
+            infoBatteryField.set(clonedInfo, partBattery);
+
+            Drawable partDrawable = loadPairDrawable(host, baseArtwork + part.artworkSuffix);
+            if (partDrawable == null) partDrawable = loadPairDrawable(host, baseArtwork + "_pair");
+
+            Class<?> wClass = origWrapper.getClass();
+            Object deviceIcon = readDeclaredField(wClass, "deviceIcon", origWrapper);
+            int state = (Integer) readDeclaredField(wClass, "state", origWrapper);
+            android.graphics.drawable.Icon androidIcon = (android.graphics.drawable.Icon) readDeclaredField(wClass, "icon", origWrapper);
+            Integer color = (Integer) readDeclaredField(wClass, "color", origWrapper);
+            String privateData = (String) readDeclaredField(wClass, "privateData", origWrapper);
+            int sourceState = part.charging ? 1000 + part.ordinal : part.ordinal;
+
+            for (Method m : wClass.getDeclaredMethods()) {
+                if ("copy".equals(m.getName()) && m.getParameterCount() == 9) {
+                    return m.invoke(origWrapper, clonedInfo, deviceIcon, state,
+                        partDrawable, androidIcon, color, partBattery, privateData, sourceState);
+                }
+            }
+            return null;
+        } catch (Throwable error) {
+            DiagnosticLog.w(TAG, "Failed to build split DeviceInfoWrapper for " + part.suffix, error);
+            return null;
+        }
+    }
+
+    private static Object readDeclaredField(Class<?> type, String name, Object target) throws IllegalAccessException, NoSuchFieldException {
+        Field f = type.getDeclaredField(name);
+        f.setAccessible(true);
+        return f.get(target);
+    }
+
+    private static final class BatteryPart {
+        final String suffix;
+        final String artworkSuffix;
+        final int level;
+        final boolean charging;
+        final int ordinal;
+
+        BatteryPart(String suffix, String artworkSuffix, int level, boolean charging, int ordinal) {
+            this.suffix = suffix;
+            this.artworkSuffix = artworkSuffix;
+            this.level = level;
+            this.charging = charging;
+            this.ordinal = ordinal;
+        }
+    }
+
+    private static void hookItemBatteryCharging(XposedModule module, ClassLoader loader) {
+        Class<?> holderType = findClass(loader, ITEM_VIEW_HOLDER);
+        if (holderType == null) return;
+        for (Method method : holderType.getDeclaredMethods()) {
+            if (!"bindDeviceInfo".equals(method.getName()) || method.getParameterCount() != 2) continue;
+            method.setAccessible(true);
+            module.hook(method).intercept(chain -> {
+                Object result = chain.proceed();
+                if (!ReloadLifecycle.isActive()) return result;
+                Object holder = chain.getThisObject();
+                Object wrapper = chain.getArg(0);
+                if (holder != null && wrapper != null) {
+                    applyItemBatteryCharging(holder, wrapper);
+                }
+                return result;
+            });
+            break;
+        }
+    }
+
+    private static void applyItemBatteryCharging(Object holder, Object wrapper) {
+        try {
+            SharedPreferences prefs = deviceState;
+            if (prefs == null || !prefs.getBoolean("enabled", false)) return;
+            String boundAddress = prefs.getString("address", "");
+            if (boundAddress == null || boundAddress.isEmpty()) return;
+            String boundName = prefs.getString("name", "");
+            Object deviceInfo = wrapper.getClass().getMethod("getDeviceInfo").invoke(wrapper);
+            Object binding = holder.getClass().getMethod("getBinding").invoke(holder);
+            if (binding == null) return;
+            Field batteryField = binding.getClass().getField("battery");
+            Object batteryObj = batteryField.get(binding);
+            if (!(batteryObj instanceof View view) || view.getVisibility() != View.VISIBLE) return;
+            if (!isBoundHeadset(deviceInfo, view.getContext(), boundAddress, boundName)) return;
+
+            Boolean partCharging = PART_CHARGING.get(wrapper);
+            boolean showCharging;
+            if (partCharging != null) {
+                showCharging = partCharging;
+            } else {
+                HubReader reader = hubReader;
+                if (reader == null) {
+                    reader = HubReader.remote();
+                    hubReader = reader;
+                }
+                int left = reader.getInt("native_left", -1);
+                int right = reader.getInt("native_right", -1);
+                int charging = reader.getInt("native_charging", 0);
+                boolean leftCharging = (charging & 1) != 0;
+                boolean rightCharging = (charging & 2) != 0;
+                showCharging = (left >= 0 && right >= 0)
+                    ? (left < right ? leftCharging : (right < left ? rightCharging : (leftCharging || rightCharging)))
+                    : (left >= 0 ? leftCharging : right >= 0 && rightCharging);
+            }
+            if (!showCharging) return;
+
+            ImageView iconView = findBatteryIconView(view);
+            if (iconView == null) return;
+            Drawable current = iconView.getDrawable();
+            if (current != null && !(current instanceof ChargingOverlayDrawable)) {
+                iconView.setImageDrawable(new ChargingOverlayDrawable(current));
+            }
+        } catch (Throwable error) {
+            DiagnosticLog.w(TAG, "DeviceItemViewHolder charging overlay failed", error);
+        }
+    }
+
+    private static ImageView findBatteryIconView(View batteryView) {
+        try {
+            Method getter = batteryView.getClass().getDeclaredMethod("getMDeviceBatteryIcon");
+            getter.setAccessible(true);
+            Object icon = getter.invoke(batteryView);
+            if (icon instanceof ImageView iv) return iv;
+        } catch (Throwable ignored) { }
+        int iconId = batteryView.getResources().getIdentifier("device_battery_icon", "id", "miui.systemui.plugin");
+        if (iconId == 0) iconId = batteryView.getResources().getIdentifier("device_battery_icon", "id", batteryView.getContext().getPackageName());
+        ImageView byId = iconId != 0 ? batteryView.findViewById(iconId) : null;
+        if (byId != null) return byId;
+        if (batteryView instanceof android.view.ViewGroup vg) {
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                View child = vg.getChildAt(i);
+                if (child instanceof ImageView iv) return iv;
+            }
+        }
+        return null;
+    }
+
+    private static final class ChargingOverlayDrawable extends DrawableWrapper {
+        private final Paint boltPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint outlinePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path boltPath = new Path();
+
+        ChargingOverlayDrawable(Drawable dr) {
+            super(dr);
+            boltPaint.setColor(0xFF3DEA5A);
+            boltPaint.setStyle(Paint.Style.FILL);
+            outlinePaint.setColor(0xB3000000);
+            outlinePaint.setStyle(Paint.Style.STROKE);
+            outlinePaint.setStrokeJoin(Paint.Join.ROUND);
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            super.draw(canvas);
+            Rect b = getBounds();
+            if (b.isEmpty()) return;
+            float cx = b.exactCenterX();
+            float cy = b.exactCenterY();
+            float h = b.height() * 0.92f;
+            float w = h * 0.65f;
+            boltPath.reset();
+            boltPath.moveTo(cx + w * 0.15f, cy - h * 0.50f);
+            boltPath.lineTo(cx - w * 0.45f, cy + h * 0.08f);
+            boltPath.lineTo(cx - w * 0.02f, cy + h * 0.08f);
+            boltPath.lineTo(cx - w * 0.15f, cy + h * 0.50f);
+            boltPath.lineTo(cx + w * 0.45f, cy - h * 0.08f);
+            boltPath.lineTo(cx + w * 0.02f, cy - h * 0.08f);
+            boltPath.close();
+            outlinePaint.setStrokeWidth(Math.max(1f, h * 0.12f));
+            canvas.drawPath(boltPath, outlinePaint);
+            canvas.drawPath(boltPath, boltPaint);
         }
     }
 
@@ -256,14 +690,14 @@ final class DeviceCenterIconHook {
     private static Drawable loadPairDrawable(Context host, String artworkName) throws PackageManager.NameNotFoundException {
         Drawable.ConstantState state;
         synchronized (ARTWORK_LOCK) {
-            if (!artworkName.equals(cachedArtworkName)) {
+            state = ARTWORK_CACHE.get(artworkName);
+            if (state == null && !ARTWORK_CACHE.containsKey(artworkName)) {
                 Context module = host.createPackageContext(NativeControlWire.APP, 0);
                 int id = module.getResources().getIdentifier(artworkName, "drawable", NativeControlWire.APP);
                 Drawable loaded = id == 0 ? null : module.getDrawable(id);
-                cachedArtwork = loaded == null ? null : loaded.getConstantState();
-                cachedArtworkName = artworkName;
+                state = loaded == null ? null : loaded.getConstantState();
+                ARTWORK_CACHE.put(artworkName, state);
             }
-            state = cachedArtwork;
         }
         if (state == null) return null;
         Drawable pair = state.newDrawable(host.getResources());

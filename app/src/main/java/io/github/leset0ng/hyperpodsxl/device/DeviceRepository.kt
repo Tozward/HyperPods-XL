@@ -114,6 +114,7 @@ data class PodsState(
     ,val hostCapabilities:Map<String,Map<String,String>> = emptyMap()
     ,val externalBridgeEnabled: Boolean = false
     ,val statusBarBattery: Boolean = true
+    ,val deviceCenterMultiBattery: Boolean = false
     ,val vendorSpoof: Boolean = false
     ,val smartRouting: Boolean = false
     ,val vendorSpoofInstalled: Boolean = false
@@ -192,6 +193,7 @@ object DeviceRepository {
             popupEnabled = p.getBoolean("popup",true), earAutomation = p.getBoolean("earAutomation",false),connectionPopup=p.getBoolean("connectionPopup",true),autoConnect=p.getBoolean("autoConnect",true),nativePopup=p.getBoolean("nativePopup",true),batteryAlerts=p.getBoolean("batteryAlerts",true),product=p.getInt("product",-1),
             externalBridgeEnabled = p.getBoolean(EXTERNAL_BRIDGE_ENABLED, false),
             statusBarBattery = p.getBoolean("statusBarBattery", true),
+            deviceCenterMultiBattery = p.getBoolean("deviceCenterMultiBattery", false),
             vendorSpoof = p.getBoolean("vendorSpoof", false),
             smartRouting = p.getBoolean("smartRouting", false),
             cachedControls = cached) }
@@ -255,6 +257,7 @@ object DeviceRepository {
         app.getSharedPreferences("app",Context.MODE_PRIVATE).edit().putString("address",device.address).putString("name",device.name ?: "AirPods").remove("product").apply()
         update { PodsState(name=device.name ?: "AirPods", address=device.address,framework=it.framework,frameworkApi=it.frameworkApi,popupEnabled=it.popupEnabled,earAutomation=it.earAutomation,connectionPopup=it.connectionPopup,autoConnect=it.autoConnect,nativePopup=it.nativePopup,batteryAlerts=it.batteryAlerts,
             externalBridgeEnabled = it.externalBridgeEnabled, statusBarBattery = it.statusBarBattery,
+            deviceCenterMultiBattery = it.deviceCenterMultiBattery,
             vendorSpoof = it.vendorSpoof, smartRouting = it.smartRouting,
             vendorSpoofInstalled = it.vendorSpoofInstalled, localBluetoothMac = it.localBluetoothMac) }
         refreshLocalName()
@@ -408,6 +411,11 @@ object DeviceRepository {
     fun setStatusBarBattery(enabled: Boolean) {
         app.getSharedPreferences("app", Context.MODE_PRIVATE).edit().putBoolean("statusBarBattery", enabled).apply()
         update { it.copy(statusBarBattery = enabled) }
+        FrameworkBridge.publish()
+    }
+    fun setDeviceCenterMultiBattery(enabled: Boolean) {
+        app.getSharedPreferences("app", Context.MODE_PRIVATE).edit().putBoolean("deviceCenterMultiBattery", enabled).apply()
+        update { it.copy(deviceCenterMultiBattery = enabled) }
         FrameworkBridge.publish()
     }
     fun setVendorSpoof(enabled: Boolean) {

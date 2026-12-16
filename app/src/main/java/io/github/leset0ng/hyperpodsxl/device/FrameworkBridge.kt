@@ -46,6 +46,7 @@ object FrameworkBridge {
                 ?.putBoolean("native_popup", s.nativePopup)
                 ?.putBoolean("battery_alerts", s.batteryAlerts)
                 ?.putBoolean("status_bar_battery", s.statusBarBattery)
+                ?.putBoolean("device_center_multi_battery", s.deviceCenterMultiBattery)
                 ?.putBoolean("auto_connect", s.autoConnect)
                 ?.putBoolean(BluetoothAudioWire.VENDOR_SPOOF_PREFERENCE, s.vendorSpoof)
                 ?.putBoolean("smart_routing", s.smartRouting)

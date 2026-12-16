@@ -59,7 +59,10 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
     private static final long NOTIFY_WINDOW_MS = 250;
     /** Out of range, nothing refreshes the readings; past this age they are hidden. */
     private static final long STALE_READING_MS = 60_000;
-    private static final String[] CONSUMERS = {"com.xiaomi.bluetooth", "com.milink.service", "com.miui.securitycenter", "com.android.settings"};
+    private static final String[] CONSUMERS = {
+        "com.xiaomi.bluetooth", "com.milink.service", "com.miui.securitycenter",
+        "com.android.settings", "com.android.systemui"
+    };
     private static final int PER_USER_RANGE = 100000;
 
     /** The provider hook and the relay outlive nothing but this generation; null once it retires. */
@@ -598,7 +601,8 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
     private boolean mayRead(int uid) {
         int app = uid % PER_USER_RANGE;
         return app == Process.SYSTEM_UID || app == Process.BLUETOOTH_UID
-            || (milinkUid >= 0 && uid == milinkUid) || (appUid >= 0 && uid == appUid);
+            || (milinkUid >= 0 && uid == milinkUid) || (appUid >= 0 && uid == appUid)
+            || (systemUiUid >= 0 && uid == systemUiUid);
     }
 
     private synchronized void close() {

@@ -143,6 +143,8 @@ public final class HyperPodsModule extends XposedModule {
                 catch (Throwable error) { installationFailure("Native adaptive control row", error); }
                 try { NativeDeviceCenterAdapter.installUi(this, loader, preferences); installed("Native Device Center battery"); }
                 catch (Throwable error) { installationFailure("Native Device Center battery", error); }
+                try { DeviceCenterBatteryHook.install(this, loader, getRemotePreferences("device_state")); installed("Device Center multi-battery"); }
+                catch (Throwable error) { installationFailure("Device Center multi-battery", error); }
             }
             if (processName.equals(pkg+":core")) {
                 try { NativeDeviceCenterAdapter.installCore(this, loader, preferences); installed("Native Device Center fallback"); }

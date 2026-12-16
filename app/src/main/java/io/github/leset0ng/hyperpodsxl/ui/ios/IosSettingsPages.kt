@@ -425,6 +425,8 @@ private fun LazyListScope.ModuleSettings(state: PodsState, onSystemBluetooth: ()
                                 "bluetoothSettings" -> RowItem(SettingsCatalog.moduleLabel(key), action = onSystemBluetooth)
                                 "statusBarBattery" -> ToggleRow(strings(R.string.status_bar_battery), "",
                                     state.statusBarBattery, onChange = DeviceRepository::setStatusBarBattery)
+                                "deviceCenterMultiBattery" -> ToggleRow(strings(R.string.device_center_multi_battery), strings(R.string.device_center_multi_battery_description),
+                                    state.deviceCenterMultiBattery, onChange = DeviceRepository::setDeviceCenterMultiBattery)
                                 "externalBridge" -> ToggleRow(strings(R.string.external_bridge), strings(R.string.external_bridge_description),
                                     state.externalBridgeEnabled, onChange = DeviceRepository::setExternalBridgeEnabled)
                             }
