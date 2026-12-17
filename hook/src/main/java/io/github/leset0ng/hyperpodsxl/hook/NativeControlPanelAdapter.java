@@ -15,9 +15,11 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.graphics.drawable.ClipDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.InsetDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -38,8 +40,11 @@ import android.view.animation.PathInterpolator;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.CompoundButton;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.RelativeLayout;
+import android.widget.SeekBar;
 import android.widget.Spinner;
 import android.widget.TextView;
 import io.github.libxposed.api.XposedModule;
@@ -96,6 +101,7 @@ final class NativeControlPanelAdapter {
     private final Field headsetIcon;
     private final Method synergySetState;
     private final Object synergyDisableState;
+    private final Method clearMaterial;
     private String cardArtworkName;
     private Drawable.ConstantState cardArtwork;
     private final Field ancSection;
@@ -104,6 +110,7 @@ final class NativeControlPanelAdapter {
     private final Class<?> cardType;
     private final Class<?> itemType;
     private final Set<View> details = Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
+    private final Set<View> styledVolumeDetails = Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
     private final Map<ViewGroup, Panel> panels = Collections.synchronizedMap(new WeakHashMap<>());
     private final Map<View, Object> synergyStates = Collections.synchronizedMap(new WeakHashMap<>());
     private final ThreadLocal<Boolean> replayingSynergy = ThreadLocal.withInitial(() -> Boolean.FALSE);
@@ -227,6 +234,11 @@ final class NativeControlPanelAdapter {
         }
         synergySetState = setState;
         synergyDisableState = disable;
+        Method clearMat = null;
+        try {
+            clearMat = Class.forName("com.milink.util.MaterialUtils", false, loader).getMethod("k", View.class);
+        } catch (ReflectiveOperationException | RuntimeException ignored) {}
+        clearMaterial = clearMat;
     }
 
     private static Class<?> findSynergyStateType(Class<?> synergy) throws NoSuchMethodException {
@@ -559,6 +571,7 @@ final class NativeControlPanelAdapter {
         View title = detail.findViewById(titleId);
         if (!(view instanceof ViewGroup card) || !cardType.isInstance(card) || title == null) return false;
         int mode = confirmedMode(detail);
+        boolean volumeStyled = styleNowPlayingVolumeBar(detail);
         Panel panel = panels.get(card);
         if (mode == 0) {
             if (panel != null) {
@@ -569,15 +582,17 @@ final class NativeControlPanelAdapter {
                 boolean changed = hideToggleRow(panel.conversationRow);
                 changed |= hideToggleRow(panel.spatialRow);
                 restoreNativeSpatialVisibility(detail, panel);
-                if (changed) {
+                if (changed || volumeStyled) {
                     scheduleUpdateHeight(detail);
                 }
+            } else if (volumeStyled) {
+                scheduleUpdateHeight(detail);
             }
             if (panel != null && panel.adaptive.get() != null) panel.adaptive.get().setVisibility(View.GONE);
             applyControlAvailability(detail);
             return false;
         }
-        boolean layoutChanged = panel == null || card.getVisibility() != View.VISIBLE || title.getVisibility() != View.VISIBLE;
+        boolean layoutChanged = panel == null || card.getVisibility() != View.VISIBLE || title.getVisibility() != View.VISIBLE || volumeStyled;
         String target = preferences.getString("address", "");
         if (panel == null) {
             if (card.getChildCount() != 3) return false;
@@ -1405,6 +1420,113 @@ final class NativeControlPanelAdapter {
             View part = viewId == 0 ? null : detail.findViewById(viewId);
             if (part != null && part.getAlpha() != alpha) part.setAlpha(alpha);
         }
+    }
+
+    private boolean styleNowPlayingVolumeBar(View detail) {
+        if (styledVolumeDetails.contains(detail)) return false;
+        try {
+            Object info = deviceInfo.invoke(detail);
+            String target = info == null ? null : (String) address.get(info);
+            if (!artworkTarget(target)) return false;
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            return false;
+        }
+        int barId = resourceId(detail, "volume_bar", "id");
+        if (barId == 0) barId = resourceId(detail, "miplay_volume", "id");
+        int sliderId = resourceId(detail, "volume_row_sliderr", "id");
+        if (barId == 0 || sliderId == 0) return false;
+        View volumeBar = detail.findViewById(barId);
+        View sliderView = detail.findViewById(sliderId);
+        if (volumeBar == null || !(sliderView instanceof SeekBar seekBar)) return false;
+
+        if (clearMaterial != null) {
+            try { clearMaterial.invoke(null, volumeBar); }
+            catch (ReflectiveOperationException | RuntimeException ignored) {}
+        }
+        volumeBar.setBackground(null);
+        volumeBar.setPadding(0, 0, 0, 0);
+        volumeBar.setMinimumHeight(0);
+
+        int barHeight = dp(detail, 28);
+        int topMargin = dp(detail, 2);
+        int bottomMargin = dp(detail, 4);
+        if (volumeBar.getLayoutParams() instanceof ViewGroup.MarginLayoutParams lp) {
+            lp.height = barHeight;
+            lp.topMargin = topMargin;
+            lp.bottomMargin = bottomMargin;
+            volumeBar.setLayoutParams(lp);
+        }
+
+        int titleId = resourceId(detail, "volume_title", "id");
+        View titleView = titleId == 0 ? null : detail.findViewById(titleId);
+        if (titleView != null) {
+            if (titleView.getParent() instanceof View titleContainer && titleContainer != volumeBar) {
+                titleContainer.setVisibility(View.GONE);
+            } else {
+                titleView.setVisibility(View.GONE);
+            }
+        }
+
+        seekBar.setPaddingRelative(0, 0, 0, 0);
+        seekBar.setMinimumHeight(barHeight);
+        if (seekBar.getLayoutParams() instanceof RelativeLayout.LayoutParams slp) {
+            slp.width = ViewGroup.LayoutParams.MATCH_PARENT;
+            slp.height = barHeight;
+            slp.removeRule(RelativeLayout.BELOW);
+            slp.addRule(RelativeLayout.CENTER_VERTICAL, RelativeLayout.TRUE);
+            seekBar.setLayoutParams(slp);
+        }
+
+        float radius = barHeight / 2f;
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.RECTANGLE);
+        bg.setCornerRadius(radius);
+        bg.setColor(0x1AFFFFFF);
+
+        GradientDrawable fill = new GradientDrawable();
+        fill.setShape(GradientDrawable.RECTANGLE);
+        fill.setCornerRadius(radius);
+        fill.setColor(0xEBFFFFFF);
+
+        ClipDrawable clip = new ClipDrawable(fill, Gravity.START, ClipDrawable.HORIZONTAL);
+        LayerDrawable layer = new LayerDrawable(new Drawable[] {bg, clip});
+        layer.setId(0, android.R.id.background);
+        layer.setId(1, android.R.id.progress);
+
+        int progress = seekBar.getProgress();
+        seekBar.setProgressDrawable(layer);
+        seekBar.setProgress(0);
+        seekBar.setProgress(progress);
+
+        int iconSize = dp(detail, 18);
+        int iconContainerId = resourceId(detail, "volume_icon_container", "id");
+        View iconContainer = iconContainerId == 0 ? null : detail.findViewById(iconContainerId);
+        if (iconContainer != null && iconContainer.getLayoutParams() instanceof RelativeLayout.LayoutParams icp) {
+            icp.width = iconSize;
+            icp.height = iconSize;
+            icp.removeRule(RelativeLayout.BELOW);
+            icp.addRule(RelativeLayout.CENTER_VERTICAL, RelativeLayout.TRUE);
+            icp.setMarginStart(dp(detail, 8));
+            iconContainer.setLayoutParams(icp);
+            iconContainer.setTranslationZ(dp(detail, 1));
+        }
+
+        int iconId = resourceId(detail, "volume_icon", "id");
+        View iconView = iconId == 0 ? null : detail.findViewById(iconId);
+        if (iconView != null && iconView.getLayoutParams() instanceof FrameLayout.LayoutParams ip) {
+            ip.width = iconSize;
+            ip.height = iconSize;
+            ip.gravity = Gravity.CENTER;
+            iconView.setLayoutParams(ip);
+        }
+
+        styledVolumeDetails.add(detail);
+        return true;
+    }
+
+    private static int dp(View view, int dp) {
+        return Math.round(TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP, dp, view.getResources().getDisplayMetrics()));
     }
 
     private final class AdaptiveExpandedView extends View {
