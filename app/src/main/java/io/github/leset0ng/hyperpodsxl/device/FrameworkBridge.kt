@@ -32,10 +32,6 @@ object FrameworkBridge {
      */
     fun publish() {
         val s = DeviceRepository.state.value
-        val conversationOff = runCatching {
-            DeviceRepository.app.getSharedPreferences("app", android.content.Context.MODE_PRIVATE)
-                .getBoolean("conversation_off_requested", false)
-        }.getOrDefault(false)
         runCatching {
             service?.getRemotePreferences("device_state")?.edit()
                 ?.putString("address", s.address)
@@ -51,7 +47,6 @@ object FrameworkBridge {
                 ?.putBoolean(BluetoothAudioWire.VENDOR_SPOOF_PREFERENCE, s.vendorSpoof)
                 ?.putBoolean("smart_routing", s.smartRouting)
                 ?.putBoolean("ear_automation", s.earAutomation)
-                ?.putBoolean("conversation_off_requested", conversationOff)
                 ?.putBoolean("app_foreground", DeviceRepository.pagesVisible.value > 0)
                 ?.putLong("app_foreground_at", System.currentTimeMillis())
                 // Known from an advertisement before the first session reports the model.

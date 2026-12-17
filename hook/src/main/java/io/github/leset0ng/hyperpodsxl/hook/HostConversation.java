@@ -46,7 +46,6 @@ final class HostConversation {
         boolean writeAacp(byte[] packet);
     }
 
-    private final SharedPreferences remotePrefs;
     private final AudioManager audio;
     private final Listener listener;
     private final Bridge bridge;
@@ -97,11 +96,9 @@ final class HostConversation {
     };
 
     HostConversation(Context context, SharedPreferences remotePrefs, Listener listener, Bridge bridge) {
-        this.remotePrefs = remotePrefs;
         this.audio = context.getSystemService(AudioManager.class);
         this.listener = listener;
         this.bridge = bridge;
-        this.localOffRequested = remotePrefs != null && remotePrefs.getBoolean("conversation_off_requested", false);
         if (audio != null) {
             try {
                 audio.registerAudioPlaybackCallback(playbackCallback, handler);
@@ -162,10 +159,7 @@ final class HostConversation {
     }
 
     void onConfigChanged() {
-        onMain(() -> {
-            localOffRequested = remotePrefs != null && remotePrefs.getBoolean("conversation_off_requested", false);
-            refresh();
-        });
+        onMain(this::refresh);
     }
 
     void onControlSetting(int id, int[] values, boolean pending) {
@@ -174,8 +168,10 @@ final class HostConversation {
         onMain(() -> {
             conversationSetting = first;
             conversationPending = pending;
-            if (!pending && Integer.valueOf(1).equals(first)) {
-                localOffRequested = false;
+            if (Integer.valueOf(1).equals(first)) {
+                if (!pending) localOffRequested = false;
+            } else if (first != null) {
+                localOffRequested = true;
             }
             syncAccessoryPauseState();
             refresh();

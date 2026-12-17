@@ -428,7 +428,7 @@ final class HostControlSession {
         int id = switch (command == null ? "" : command) {
             case "anc" -> 0x0d;
             case "adaptive" -> ControlCommands.ADAPTIVE;
-            case "conversation" -> 0x28;
+            case "conversation" -> ControlCommands.CONVERSATION;
             case "ear_detection" -> 0x0a;
             case "one_bud_anc" -> 0x1b;
             case "off_mode" -> 0x34;
@@ -490,7 +490,7 @@ final class HostControlSession {
         boolean awaitWakeOrReadback = !isConnectedNow || (!snapshotMap.containsKey(id) && !allowDirectModeWrite);
 
         if (awaitWakeOrReadback && !address.isEmpty() && smartRoutingEnabled
-            && (id == ControlCommands.MODE || id == ControlCommands.ADAPTIVE)) {
+            && (id == ControlCommands.MODE || id == ControlCommands.ADAPTIVE || id == ControlCommands.CONVERSATION)) {
             synchronized (stateLock) {
                 deferredControlId = id;
                 deferredControlValues = rawValues.clone();
@@ -680,16 +680,17 @@ final class HostControlSession {
             ioHandler.postDelayed(() -> {
                 if (closed || !commands.isCurrent(command)) return;
                 if (nativeAttached) {
-                    if (id == 0x28) {
+                    if (id == ControlCommands.CONVERSATION) {
                         // Avoid restarting AirCore's native AACP session for conversation awareness;
                         // tearing down the link makes Control Center drop listening mode and reload.
                         int[] written = toArray(command.getValues());
                         synchronized (stateLock) {
-                            controls.put(0x28, written);
+                            controls.put(ControlCommands.CONVERSATION, written);
                         }
                         commands.complete(command);
-                        listener.onControlSetting(0x28, written, false);
+                        listener.onControlSetting(ControlCommands.CONVERSATION, written, false);
                         listener.onStateChanged();
+                        DiagnosticLog.i(TAG, "Settled native conversation awareness without session restart");
                         return;
                     }
                     restartNativeSettings(nativeSession);

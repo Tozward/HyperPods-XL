@@ -169,6 +169,7 @@ class ControlCommands(private val allowed: (Int, List<Int>) -> Boolean, private 
 
     companion object {
         const val MODE = 0x0d
+        const val CONVERSATION = 0x28
         const val ADAPTIVE = 0x2e
         const val CALL = 0x24
         /** Not an AACP control id; the equalizer has its own packet. */
