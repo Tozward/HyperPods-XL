@@ -116,7 +116,9 @@ class MotionTimeline {
         }
         if (!discontinuity && synchronizedClock) {
             val dt = delta * msPerTick
-            mapped = min(now.toDouble(), mapped + dt)
+            // A hard ceiling at arrival alone accumulates early-arrival bias.
+            // Recover at most 0.1 ms per report (5 ms/s at 50 Hz), never into the future.
+            mapped = min(now.toDouble(), mapped + dt + 0.1)
             if (dt !in 4.0..120.0 || now - mapped > 80.0 || mapped.roundToLong() <= sampleMs)
                 discontinuity = true
         }

@@ -78,6 +78,20 @@ class MotionTimelineTest {
         }
     }
 
+    @Test fun boundedRandomJitterDoesNotBiasTheClockOverTime() {
+        val t = MotionTimeline()
+        val rng = kotlin.random.Random(32)
+        var withinFive = 0
+        repeat(60_000) { i ->
+            val ideal = 1000L + i*20L
+            val received = ideal + rng.nextInt(21)
+            assertTrue(t.accept(received, 1_000_000L + 20000L*i, i and 0xffff, 1))
+            assertTrue(t.sampleMs <= received)
+            if (t.synchronizedClock && abs(t.sampleMs - ideal) <= 5) withinFive++
+        }
+        assertTrue(withinFive >= 57_000)
+    }
+
     @Test fun arbitraryClockUnitsWrapAndBatchedArrival() {
         for (rate in listOf(1L, 1000L, 24000L, 1000000L)) {
             val t = MotionTimeline()
