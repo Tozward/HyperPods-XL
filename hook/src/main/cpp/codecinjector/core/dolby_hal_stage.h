@@ -36,6 +36,7 @@ public:
     void set_pose(const std::array<float, 3>& radians, int64_t captured_ms);
     bool ready() const { return ready_.load(std::memory_order_acquire); }
     bool uses_hidl() const { return hidl_active_.load(); }
+    bool uses_system_spatializer() const { return system_spatializer_.load(); }
     bool rendering() const;
     bool tracking() const;
 

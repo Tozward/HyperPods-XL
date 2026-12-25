@@ -54,9 +54,10 @@ Result Source::tick(uint64_t now_us, Read read, Process process, EncodeFrame enc
             buffered_ += bytes;
             if (tx && tx->blocked()) return suspended();
             if (buffered_ != kPcmBytesPerFrame) {
-                // Retain other frames owed during recovery, never accumulate
-                // an extra tick for repeated starvation of this same frame.
-                if (phase_) debt_ = n - 1;
+                // On a partial read keep one credit for finishing this frame.
+                // Repeated short reads never build up more than that credit.
+                // Empty reads alone create no debt. The legacy path is unchanged.
+                if (phase_) debt_ = std::max(n - 1, size_t(buffered_ != 0));
                 return Result::kNeedPcm;
             }
         }

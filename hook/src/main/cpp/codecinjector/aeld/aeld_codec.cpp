@@ -106,6 +106,9 @@ int16_t to_pcm16(int32_t q823) {
 
 // Dolby works on Q8.23 samples (the SSC encoder's input format).
 bool spatialize(int16_t* pcm, size_t frames, bool resume) {
+    // System Spatializer has already produced binaural PCM. Avoid a redundant
+    // Q8.23 round trip and a render lock on every encoder callback.
+    if (port::spatial().uses_system_spatializer()) return true;
     int32_t samples[kFrameSamples * 2];
     for (size_t i = 0; i < frames * 2; ++i) samples[i] = int32_t{pcm[i]} * 256;
     if (!port::spatial().processEld(samples, frames, resume)) return false;
