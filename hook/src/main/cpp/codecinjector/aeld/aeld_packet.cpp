@@ -25,8 +25,13 @@ Packetizer::Packetizer(uint16_t mtu, Allocate allocate, Enqueue enqueue)
 }
 
 bool Packetizer::add(const uint8_t* au, size_t size) {
-    if (!au || size == 0 || size > kAuSizeMax || kAuHeaderSize + size > capacity_) return false;
-    if (bytes_ + kAuHeaderSize + size > capacity_ && !flush()) return false;
+    if (!au || size == 0 || size > kAuSizeMax) return false;
+    const size_t bytes = kAuHeaderSize + size;
+    if (bytes > capacity_ || (bytes_ + bytes > capacity_ && !flush())) {
+        // Encoding has advanced even though the new AU never fit in a packet.
+        discard(true);
+        return false;
+    }
     if (frames_ == 0 && max_frames_ == 2) first_us_ = packetTimeUs();
     write_au_header(staged_ + bytes_, sequence_, static_cast<uint16_t>(size));
     memcpy(staged_ + bytes_ + kAuHeaderSize, au, size);
@@ -65,7 +70,11 @@ bool Packetizer::flush() {
     return true;
 }
 
-void Packetizer::discard() {
+void Packetizer::discard(bool encoded_pending) {
+    if (encoded_pending) {
+        sequence_ = static_cast<uint16_t>((sequence_ + 1) & 0x0fff);
+        timestamp_ += kSamplesPerFrame;
+    }
     // add() consumed an AU sequence number for every staged frame. Keep its
     // matching gap in the sample clock when flushing within the same stream.
     timestamp_ += frames_ * kSamplesPerFrame;

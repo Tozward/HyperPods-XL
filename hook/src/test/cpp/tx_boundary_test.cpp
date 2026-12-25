@@ -12,7 +12,7 @@
 using namespace aeld;
 namespace {
 TxBoundary tx;
-enum class At { never, read, render, encode, defer, submit, empty_read, short_read, retire_encode };
+enum class At { never, read, render, encode, defer, submit, empty_read, short_read, retire_encode, flush_encode };
 At interrupt;
 unsigned next_input, rendered, encoded, submitted, rejected, accepted;
 bool rejecting, deferred;
@@ -41,6 +41,7 @@ int encode(void*, const int16_t* p, uint8_t* out, size_t) {
     assert(rendered == encoded+1);
     std::memset(out, encoded++, 300);
     if (interrupt == At::encode) tx.suspend(true);
+    if (interrupt == At::flush_encode) tx.flush();
     if (interrupt == At::retire_encode) tx.retire();
     return 300;
 }
@@ -203,7 +204,22 @@ void test_late() {
     assert(!unclaimed && busy==1);
 }
 } // namespace
+void test_flush_during_encode() {
+    Stream s;
+    assert(s.step()==Result::kSent);
+    interrupt=At::flush_encode;
+    assert(s.step()==Result::kSuspended && tx.take_flush());
+    assert(s.source.awaiting_packet() && s.pkt.pending_frames()==1);
+    s.source.flush(s.pkt);
+    s.source.flush(s.pkt);
+    assert(s.pkt.timestamp()==960 && s.pkt.sequence()==3);
+    submitted=2; // Simulate the receiver observing a two-AU gap.
+    interrupt=At::never;
+    assert(s.step()==Result::kSent && s.step()==Result::kSent);
+    assert(accepted==1 && submitted==4 && !rejected);
+}
 int main() {
+    test_flush_during_encode();
     test_generation();
     test_gap_alignment();
     // Mac takes over first. Queue growth used to continue for 2.9 s before

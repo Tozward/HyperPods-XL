@@ -39,6 +39,10 @@ public:
     Result tick(uint64_t now_us, Read read, Process process, EncodeFrame encode, void* context,
                 Packetizer* packets, ResumeProcess render = nullptr, const TxBoundary* tx = nullptr);
     void reset();
+    void flush(Packetizer& packets) {
+        packets.discard(awaiting_packet());
+        reset();
+    }
     bool awaiting_dolby() const { return held_; }
     size_t buffered_bytes() const { return buffered_; }
     bool awaiting_packet() const { return pending_au_ != 0; }

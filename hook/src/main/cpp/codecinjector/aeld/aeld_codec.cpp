@@ -287,8 +287,7 @@ void send_frames(uint64_t timestamp_us) {
             ++window.flush;
             port::spatial().reset();
         }
-        source.reset();
-        packets.discard();
+        source.flush(packets);
     }
     const auto frames_before = window.frames;
     if (hidl_session && !window.worker) window.worker = gettid();

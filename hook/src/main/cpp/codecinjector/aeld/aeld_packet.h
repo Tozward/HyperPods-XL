@@ -48,8 +48,8 @@ public:
     bool add(const uint8_t* au, size_t size);
     // Sends a partly filled packet (false when no packet buffer was available).
     bool flush();
-    // Drops the open packet; keeps the sequence and timestamp.
-    void discard();
+    // Skip staged AUs and, if present, one encoded AU not yet assigned a sequence.
+    void discard(bool encoded_pending = false);
     // New stream: drops the open packet, sequence back to 1, timestamp to 0.
     void reset();
     uint32_t pending_frames() const { return frames_; }
