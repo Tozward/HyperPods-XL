@@ -536,6 +536,7 @@ final class SpatialHost extends Binder {
         token.linkToDeath(recipient, 0);
         death = recipient;
         client = token;
+        DailySpatial.startPose();
         lastPose = SystemClock.elapsedRealtime();
         lastWatchdogRefresh = lastPose;
         sequence = -1;

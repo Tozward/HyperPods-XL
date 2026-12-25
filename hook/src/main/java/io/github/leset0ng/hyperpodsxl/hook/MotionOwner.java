@@ -20,9 +20,21 @@ final class MotionOwner {
         peerBusy = false;
     }
 
-    synchronized void observe(Event event, long now) {
+    synchronized void observe(Event event, long now) { observe(event,now,null); }
+
+    synchronized void observe(Event event, long now, String self) {
         if (event instanceof Event.ConnectedDevices peers) {
             soleDevice = peers.getDevices().size() == 1 ? peers.getDevices().get(0).getMac() : "";
+            // Retire evidence from a peer that has left. Never infer an idle call
+            // or fabricate a new local source from a connected-device list.
+            if (valid(self) && self.equalsIgnoreCase(soleDevice)) {
+                peerBusy=false;
+                if (state==2 && !self.equalsIgnoreCase(source)) {
+                    state=0;
+                    source="";
+                    sourceAt=0;
+                }
+            }
         } else if (event instanceof Event.AudioSource audio) {
             state = audio.getState();
             source = audio.getMac();
@@ -53,10 +65,11 @@ final class MotionOwner {
         return state == 1 || (state != 0 && (!valid(self) || !self.equalsIgnoreCase(source)));
     }
 
-    // An explicit idle report permits descriptor discovery, never an ownership claim.
-    synchronized boolean sharedReady(String self, boolean playing) {
+    // Local source can precede the player callback. It may keep descriptor
+    // discovery alive, but only mayStream() can authorize a playback claim.
+    synchronized boolean sharedReady(String self, boolean preparing) {
         return sourceAt > 0 && !peerBusy && (state == 0
-                || (playing && state == 2 && !blocked(self)));
+                || (preparing && state == 2 && !blocked(self)));
     }
 
     synchronized boolean mayStream(String self, Integer ownership, boolean playing, long now) {

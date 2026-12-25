@@ -182,4 +182,31 @@ public final class SystemPoseBridgeTest {
             check(b.tracking());
         } finally { b.close(); }
     }
+
+    @org.junit.Test public void newClientAfterPlaybackRetainsBoundedStartupRetries() throws Exception {
+        try {
+            b.route("a",true);
+            b.playback(false);
+            b.playback(true);
+            b.reset();
+            b.startSession();
+            f.ignore=true;
+            b.send(.2f,0,0,++now); flush();
+            check(!b.tracking() && f.mode==1);
+            f.ignore=false;
+            now+=25;
+            b.send(.4f,0,0,now); flush();
+            check(b.tracking() && f.mode==2);
+            b.reset(); flush();
+            b.startSession();
+            b.send(.1f,0,0,now-61); flush();
+            check(!b.tracking() && f.mode==1);
+            b.playback(false); b.startSession();
+            b.send(.1f,0,0,++now); flush();
+            check(!b.tracking() && f.mode==1);
+            b.route("b",true); b.playback(true);
+            b.send(.3f,0,0,++now); flush();
+            check(!b.tracking() && f.mode==1);
+        } finally { b.close(); }
+    }
 }

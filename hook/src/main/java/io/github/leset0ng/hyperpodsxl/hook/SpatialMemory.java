@@ -94,8 +94,10 @@ final class SpatialMemory extends AudioManager.AudioPlaybackCallback implements 
             }
         } catch (Exception | LinkageError e) { multi=true; next=""; }
         if (ambiguous==multi && next.equals(app)) return;
+        // A delayed retry belongs to the old player. It must not block the
+        // next route's prepare event or apply an obsolete choice.
+        cancelRestore();
         samePlayback=false;
-        rechecked=false;
         if (!app.isEmpty()) {last=app;lastAt=SystemClock.elapsedRealtime();}
         ambiguous=multi; app=next;
         if (ambiguous) last="";
@@ -107,8 +109,19 @@ final class SpatialMemory extends AudioManager.AudioPlaybackCallback implements 
             schedule();
         }
     }
+    private void cancelRestore() {
+        handler.removeCallbacks(apply);
+        scheduled=false;
+        rechecked=false;
+    }
+    void routeInterrupted() {
+        samePlayback=false;
+        state.rearm();
+    }
     // A2DP can be retired and reopened without the AACP connection changing.
     void routeLost() {
+        cancelRestore();
+        routeInterrupted();
         used = !app.isEmpty();
         handler.removeCallbacks(prepare);
     }
@@ -116,8 +129,7 @@ final class SpatialMemory extends AudioManager.AudioPlaybackCallback implements 
         connected=false; used=false;
         handler.removeCallbacks(prepare);
         state.reset(); worn=false; samePlayback=false; last="";
-        handler.removeCallbacks(apply);
-        scheduled=false;
+        cancelRestore();
     }
     void wearing(boolean value) {
         if (worn!=value) state.rearm();

@@ -226,7 +226,7 @@ final class HostSpatialTracker {
 
     void onMotionRoute(Event event) {
         if (event == null || closed) return;
-        motionOwner.observe(event, SystemClock.elapsedRealtime());
+        motionOwner.observe(event, SystemClock.elapsedRealtime(),spatialLocalMac);
         memory().signal();
         if (motionOwner.blocked(spatialLocalMac)) {
             resume.clear();
@@ -288,7 +288,7 @@ final class HostSpatialTracker {
         return !closed && audio!=null && audio.getMode()==AudioManager.MODE_NORMAL
             && audioRoute && spatialAvailable && spatialCompatible && bridge.isControlConnected()
             && (motionOwner.localIdle(spatialLocalMac,bridge.controlValue(6))
-                || (discoveryOnly && motionOwner.sharedReady(spatialLocalMac,memory().stillPlaying())));
+                || (discoveryOnly && motionOwner.sharedReady(spatialLocalMac,warm!=null)));
     }
     int cachedService() {
         if (!autoProfile || !sharedPreparationSupported()) return -1;
@@ -304,7 +304,8 @@ final class HostSpatialTracker {
         if (active || warm!=null || forwarding || spatialPending() || !autoProfile ||
                 spatialMode!=SpatialWire.MODE_FIXED || !audioRoute || !spatialAvailable || !bridge.isControlConnected()) return false;
         boolean discoveryOnly=!motionOwner.localIdle(spatialLocalMac,bridge.controlValue(6));
-        if (discoveryOnly && (!worn || !sharedPreparationSupported() || cachedService()>0)) return false;
+        if (discoveryOnly && (!worn || !sharedPreparationSupported())) return false;
+        if ((!worn || discoveryOnly) && cachedService()>0) return false;
         if (!warmRoute(discoveryOnly) || audio.isMusicActive()) return false;
         String device=bridge.boundAddress();
         if (device==null || device.isEmpty()) return false;
@@ -371,13 +372,17 @@ final class HostSpatialTracker {
         }
         if (service<1 || service>255 || !currentSetup(w.op,gen)) return false;
         android.util.Log.w("XL-Warm24","descriptor ready");
-        // On a shared route, finish discovery only. Wait for the actual player's
-        // preference and the local media callback before subscribing to motion.
+        // Discovery alone never authorizes streaming. Only a verified ownership
+        // update or an eligible playback request can wake this worker.
         while (!w.maySubscribe()) {
             if (!currentSetup(w.op,gen) || !w.awaitSubscription(SystemClock.elapsedRealtime())) return false;
         }
         if (!subscribe(service,true,w.op,gen)) return false;
         if (!awaitPose(MotionResume.FIRST_SAMPLE_MS) || !currentSetup(w.op,gen)) return false;
+        return adoptWarm(w,gen);
+    }
+
+    private boolean adoptWarm(SpatialWarm w,long gen) {
         android.util.Log.w("XL-Warm24","sample ready beforePlayback="+!w.claimed);
         while (!w.claimed) {
             if (!currentSetup(w.op,gen) || !w.await(true,SystemClock.elapsedRealtime())) return false;
@@ -963,9 +968,11 @@ final class HostSpatialTracker {
                 spatialMode == SpatialWire.MODE_FIXED, bridge.controlValue(6));
             // The service descriptor belongs to the control link, not to a retired
             // audio stream. Never reuse its old pose or assume it is still sending.
-            if (previous < 1 && automaticSetup && warm==null && trackingRequested && autoProfile
-                    && sharedPreparationSupported() && audioRoute && spatialMode==SpatialWire.MODE_FIXED
-                    && memory().stillPlaying() && audio.isMusicActive()) {
+            SpatialWarm preparing=warm;
+            if (previous < 1 && automaticSetup && autoProfile && sharedPreparationSupported()
+                    && audioRoute && spatialMode==SpatialWire.MODE_FIXED
+                    && (preparing!=null ? preparing.maySubscribe() && !preparing.discoveryOnly
+                        : trackingRequested && memory().stillPlaying() && audio.isMusicActive())) {
                 previous=cachedService();
                 if (previous>0) android.util.Log.w("XL-Warm24","cached descriptor, awaiting new sample");
             }
@@ -974,18 +981,18 @@ final class HostSpatialTracker {
                 if (sent && awaitPose(MotionResume.FIRST_SAMPLE_MS) && latest != null && currentSetup(opGen, gen)) {
                     DiagnosticLog.i(TAG, "Motion resumed with fresh sample after "
                         + (SystemClock.elapsedRealtime() - motionStartedAt) + " ms");
-                    return true;
+                    return preparing==null || adoptWarm(preparing,gen);
                 }
                 synchronized (subscriptionLock) {
                     if (!currentSetup(opGen, gen)) return false;
                     if (sent) unsubscribe(false);
-                    services.clear();
+                    synchronized (motionLock) {
+                        services.clear();
+                        if (factoryByService!=null) factoryByService.remove(previous);
+                    }
                 }
             }
             if (previous>0) {
-                synchronized (motionLock) {
-                    if (factoryByService!=null) factoryByService.remove(previous);
-                }
                 android.util.Log.w("XL-Warm24","fresh sample unavailable, rediscover");
             }
             for (byte[] setup : MotionCodec.INSTANCE.rtBuddySetup()) {
@@ -1091,6 +1098,10 @@ final class HostSpatialTracker {
         if (abandoned!=null) {
             abandoned.cancel();
             android.util.Log.w("XL-Warm24","release claimed="+abandoned.claimed);
+        }
+        if (automaticSetup && trackingRequested && !forwarding &&
+                (!audioRoute || motionOwner.blocked(spatialLocalMac) || !automaticRouteReady())) {
+            memory().routeInterrupted();
         }
         automaticSetup=false;
         memory().abandon();

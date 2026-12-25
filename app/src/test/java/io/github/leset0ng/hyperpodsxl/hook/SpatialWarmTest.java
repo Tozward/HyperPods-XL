@@ -119,4 +119,35 @@ public class SpatialWarmTest {
             ok(!owner.mayStream(self,1,true,delay+3));
         }
     }
+
+    @org.junit.Test public void sourceBeforePlayerDoesNotCancelOrClaimDiscovery() {
+        String self="02:00:00:00:00:11", peer="02:00:00:00:00:22";
+        MotionOwner owner=new MotionOwner();
+        owner.observe(new Event.AudioSource(0,peer),100);
+        SpatialWarm w=new SpatialWarm("a",3,100,true,true);
+        owner.observe(new Event.AudioSource(2,self),101);
+        ok(owner.sharedReady(self,true) && !owner.mayStream(self,0,false,101));
+        ok(!w.maySubscribe() && owner.mayStream(self,0,true,110));
+        ok(w.claim("a",111) && w.maySubscribe());
+        owner.observe(new Event.AudioSource(2,peer),112);
+        ok(!owner.sharedReady(self,true) && !owner.mayStream(self,1,true,113));
+    }
+
+    @org.junit.Test public void onlyConfirmedSoleLocalPeerRetiresStaleRemoteMedia() {
+        String self="02:00:00:00:00:11", peer="02:00:00:00:00:22";
+        var owner=new MotionOwner();
+        var local=new io.github.leset0ng.hyperpodsxl.protocol.ConnectedPeer(self,0,0);
+        var remote=new io.github.leset0ng.hyperpodsxl.protocol.ConnectedPeer(peer,0,0);
+        owner.observe(new Event.SmartRouting(peer,false,false,false,null,301,false,null,null),99,self);
+        owner.observe(new Event.AudioSource(2,peer),100,self);
+        owner.observe(new Event.ConnectedDevices(java.util.List.of(local,remote)),101,self);
+        ok(!owner.mayStream(self,1,true,102));
+        owner.observe(new Event.ConnectedDevices(java.util.List.of(remote)),103,self);
+        ok(!owner.mayStream(self,1,true,104));
+        owner.observe(new Event.ConnectedDevices(java.util.List.of(local)),105,self);
+        ok(owner.localIdle(self,1) && !owner.mayStream(self,0,true,106));
+        owner.observe(new Event.AudioSource(1,peer),107,self);
+        owner.observe(new Event.ConnectedDevices(java.util.List.of(local)),108,self);
+        ok(owner.blocked(self) && !owner.mayStream(self,1,true,109));
+    }
 }

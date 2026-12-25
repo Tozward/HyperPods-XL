@@ -113,6 +113,14 @@ public final class SystemPoseBridge implements AutoCloseable {
     }
     public synchronized boolean tracking() { return fresh(delivered); }
 
+    // START tears down the previous client even on the same playing route.
+    // Only the new client gets a fresh, bounded first-write window.
+    synchronized void startSession() {
+        if (closed || paused || address==null) return;
+        resumeAt=clock.getAsLong();
+        retries=0;
+    }
+
     public synchronized void reset() {
         if (closed) return;
         generation++;

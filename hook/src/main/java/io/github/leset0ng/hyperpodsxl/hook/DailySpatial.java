@@ -156,6 +156,9 @@ final class DailySpatial {
         enabled=on;
         route();
     }
+    static synchronized void startPose() {
+        if (bridge!=null && enabled && systemActive) bridge.startSession();
+    }
     static synchronized void resetPose() {
         BluetoothAudioNative.resetPose();
         if (bridge!=null) bridge.reset();
