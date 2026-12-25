@@ -316,23 +316,43 @@ final class HostSpatialTracker {
     }
     // Setup worker only. Descriptors may be discovered before wear. Never guess a
     // service id or try to acquire ownership while preparing an idle connection.
-    private boolean prime(SpatialWarm w,long gen) {
+    private int warmService() {
         int service=-1;
         synchronized (motionLock) {
             for (MotionCodec.SensorService s:services.values()) {
                 if ("devmotion6".equalsIgnoreCase(s.getName()) && factoryByService!=null &&
                         factoryByService.containsKey(s.getId())) {
-                    if (service!=-1) return false;
+                    if (service!=-1) return -2;
                     service=s.getId();
                 }
             }
         }
-        if (service<1 || service>255) return false;
-        android.util.Log.w("XL-Warm24","descriptor ready");
+        return service;
+    }
+
+    private boolean prime(SpatialWarm w,long gen,boolean requestedBeforeWear) {
+        int service=warmService();
+        if (service==-2) return false;
+        if (service<1 && requestedBeforeWear)
+            android.util.Log.w("XL-Warm24","descriptor pending until wear");
         while (!w.worn) {
             if (!currentSetup(w.op,gen) || !w.await(false,SystemClock.elapsedRealtime())) return false;
         }
-        if (!currentSetup(w.op,gen) || !subscribe(service,true,w.op,gen)) return false;
+        if (!currentSetup(w.op,gen)) return false;
+        // Recheck after waking. A late reply may have arrived while the worker slept.
+        service=warmService();
+        if (service==-1 && requestedBeforeWear) {
+            synchronized (subscriptionLock) {
+                if (!currentSetup(w.op,gen) || warm!=w) return false;
+                android.util.Log.w("XL-Warm24","one descriptor retry on wear");
+                if (!bridge.writeAacp(MotionCodec.INSTANCE.descriptorRequest(++requestSequence))) return false;
+            }
+            awaitDescriptor(350L,w.op,gen);
+            service=warmService();
+        }
+        if (service<1 || service>255 || !currentSetup(w.op,gen)) return false;
+        android.util.Log.w("XL-Warm24","descriptor ready");
+        if (!subscribe(service,true,w.op,gen)) return false;
         if (!awaitPose(MotionResume.FIRST_SAMPLE_MS) || !currentSetup(w.op,gen)) return false;
         android.util.Log.w("XL-Warm24","sample ready beforePlayback="+!w.claimed);
         while (!w.claimed) {
@@ -872,12 +892,13 @@ final class HostSpatialTracker {
             // Give the stack time to drain the setup writes before asking for descriptors.
             pauseMotion(800L);
             if (!currentSetup(opGen, gen)) return false;
+            SpatialWarm w=warm;
+            boolean beforeWear=w!=null && !w.worn;
             if (!bridge.writeAacp(MotionCodec.INSTANCE.descriptorRequest(++requestSequence))) return false;
-            awaitDescriptor(1500L, opGen, gen);
+            awaitDescriptor(beforeWear ? 350L : 1500L, opGen, gen);
             if (!currentSetup(opGen, gen)) return false;
 
-            SpatialWarm w=warm;
-            if (w!=null) return prime(w,gen);
+            if (w!=null) return prime(w,gen,beforeWear);
             // First try an ordinary subscription without changing the audio owner.
             // A second pass is permitted only after all candidates failed and a guarded claim succeeded.
             for (int pass = 0; pass < 2; pass++) {
