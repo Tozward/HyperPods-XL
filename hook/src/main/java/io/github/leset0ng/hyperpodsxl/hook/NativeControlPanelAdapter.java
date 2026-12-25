@@ -43,6 +43,7 @@ import android.widget.CompoundButton;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.RelativeLayout;
 import android.widget.SeekBar;
 import android.widget.Spinner;
@@ -117,6 +118,7 @@ final class NativeControlPanelAdapter {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable synchronize = this::synchronizePanels;
     private SharedPreferences.OnSharedPreferenceChangeListener listener;
+    private PanelSpatialRequest spatialRequest;
     private String lastTargetDiagnostic;
     private volatile long lastWakeRequestedAt;
     private volatile boolean closed;
@@ -149,8 +151,6 @@ final class NativeControlPanelAdapter {
         long optimisticAdaptiveUntil;
         int optimisticConversation;
         long optimisticConversationUntil;
-        int optimisticSpatial = -1;
-        long optimisticSpatialUntil;
         CharSequence originalTitleText;
         Runnable restoreTitleTask;
         Panel(View detail, View adaptive, String address, ViewGroup card) {
@@ -430,6 +430,7 @@ final class NativeControlPanelAdapter {
 
     private void synchronizePanels() {
         if (!active()) return;
+        reconcileSpatial();
         List<View> attached = new ArrayList<>();
         synchronized (details) {
             for (View detail : details) if (detail.isAttachedToWindow()) attached.add(detail);
@@ -546,14 +547,30 @@ final class NativeControlPanelAdapter {
         return panel.optimisticConversation;
     }
 
-    private int effectiveSpatialMode(Panel panel, int confirmed) {
-        if (panel == null || panel.optimisticSpatial < 0) return confirmed;
-        long now = SystemClock.elapsedRealtime();
-        if (confirmed == panel.optimisticSpatial || now > panel.optimisticSpatialUntil) {
-            panel.optimisticSpatial = -1;
-            return confirmed;
+    private int confirmedSpatialMode() {
+        return preferences.getInt("panel_spatial_mode",
+            preferences.getBoolean("panel_spatial_enabled", false) ? SpatialWire.MODE_FIXED : SpatialWire.MODE_OFF);
+    }
+
+    private boolean spatialReady() {
+        return preferences.getBoolean("native_connected", false) &&
+            preferences.getLong("panel_readback_until", 0) == 0 &&
+            preferences.getBoolean("panel_audio_route", false) &&
+            preferences.getBoolean("panel_spatial_available", false);
+    }
+
+    private void reconcileSpatial() {
+        if (spatialRequest != null && !spatialRequest.waiting(preferences.getString("address", ""),
+                spatialReady(), confirmedSpatialMode(), preferences.getBoolean("panel_spatial_pending", false),
+                SystemClock.elapsedRealtime())) {
+            spatialRequest = null;
         }
-        return panel.optimisticSpatial;
+    }
+
+    private void endSpatial(PanelSpatialRequest request) {
+        if (spatialRequest != request) return; // Stale callback from another request or headset.
+        spatialRequest = null;
+        synchronizePanels();
     }
 
     private boolean refresh(View detail) throws ReflectiveOperationException {
@@ -761,6 +778,7 @@ final class NativeControlPanelAdapter {
     }
 
     private boolean syncSpatialRow(View detail, ViewGroup card, View title, Panel panel) {
+        reconcileSpatial();
         if (!preferences.getBoolean("panel_spatial_available", false)) {
             restoreNativeSpatialVisibility(detail, panel);
             return hideToggleRow(panel.spatialRow);
@@ -779,17 +797,12 @@ final class NativeControlPanelAdapter {
         }
         boolean visibilityChanged = row.getVisibility() != View.VISIBLE;
         if (visibilityChanged) row.setVisibility(View.VISIBLE);
-        int rawMode = preferences.getInt("panel_spatial_mode",
-            preferences.getBoolean("panel_spatial_enabled", false) ? SpatialWire.MODE_FIXED : SpatialWire.MODE_OFF);
-        int confirmed = rawMode >= SpatialWire.MODE_OFF && rawMode <= SpatialWire.MODE_HEAD_TRACKING
-            ? rawMode : SpatialWire.MODE_OFF;
-        int displayMode = effectiveSpatialMode(panel, confirmed);
-        boolean calibrated = preferences.getBoolean("panel_spatial_calibrated", false);
-        boolean pending = preferences.getBoolean("panel_spatial_pending", false);
-        boolean enabled = preferences.getBoolean("native_connected", false) &&
-            preferences.getLong("panel_readback_until", 0) == 0 &&
-            preferences.getBoolean("panel_audio_route", false) && !pending;
-        row.updateMenuState(displayMode, calibrated, enabled, pending || panel.optimisticSpatial >= 0,
+        int rawMode = confirmedSpatialMode();
+        boolean known = rawMode >= SpatialWire.MODE_OFF && rawMode <= SpatialWire.MODE_HEAD_TRACKING;
+        boolean waiting = spatialRequest != null && spatialRequest.address.equalsIgnoreCase(panel.address);
+        boolean enabled = known && spatialReady() && !preferences.getBoolean("panel_spatial_pending", false);
+        row.updateMenuState(known ? rawMode : SpatialWire.MODE_OFF,
+            preferences.getBoolean("panel_spatial_calibrated", false), enabled, waiting,
             mode -> requestSpatial(panel, row, mode));
         return visibilityChanged;
     }
@@ -844,34 +857,29 @@ final class NativeControlPanelAdapter {
         }
     }
 
-    private void requestSpatial(Panel panel, View source, int targetMode) {
+    private void requestSpatial(Panel panel, PanelToggleRow row, int targetMode) {
         if (!active() || targetMode < SpatialWire.MODE_OFF || targetMode > SpatialWire.MODE_HEAD_TRACKING) return;
+        long now = SystemClock.elapsedRealtime();
+        PanelSpatialRequest request = new PanelSpatialRequest(panel.address, targetMode, now);
         try {
-            View detail = panel.detail.get();
-            long now = SystemClock.elapsedRealtime();
-            if (detail == null || !fresh(panel.address) || !preferences.getBoolean("panel_audio_route", false) ||
-                !preferences.getBoolean("panel_spatial_available", false) || now - panel.lastSpatialRequest < 250) return;
-            if (targetMode == SpatialWire.MODE_HEAD_TRACKING && !preferences.getBoolean("panel_spatial_calibrated", false)) return;
+            reconcileSpatial();
+            if (spatialRequest != null || panel.detail.get() == null || !fresh(panel.address) ||
+                    !spatialReady() || now - panel.lastSpatialRequest < 250) return;
+            boolean calibrated = preferences.getBoolean("panel_spatial_calibrated", false);
+            if (targetMode == SpatialWire.MODE_HEAD_TRACKING && !calibrated) return;
             if (preferences.getBoolean("panel_spatial_pending", false)) return;
-            int currentMode = preferences.getInt("panel_spatial_mode",
-                preferences.getBoolean("panel_spatial_enabled", false) ? SpatialWire.MODE_FIXED : SpatialWire.MODE_OFF);
-            if (panel.optimisticSpatial < 0 && currentMode == targetMode) return;
+            int current = confirmedSpatialMode();
+            if (current < SpatialWire.MODE_OFF || current > SpatialWire.MODE_HEAD_TRACKING || current == targetMode) return;
             panel.lastSpatialRequest = now;
-            panel.optimisticSpatial = targetMode;
-            panel.optimisticSpatialUntil = now + 8_000L;
-            main.postDelayed(synchronize, 8_200L);
-            PanelToggleRow row = panel.spatialRow == null ? null : panel.spatialRow.get();
-            if (row != null) {
-                row.updateMenuState(targetMode, preferences.getBoolean("panel_spatial_calibrated", false),
-                    true, true, null);
-            }
+            spatialRequest = request;
+            row.updateMenuState(current, calibrated, false, true, null);
+            // The ordinary refresh is debounced and may be removed by unrelated hub notifications.
+            main.postDelayed(() -> endSpatial(request), PanelSpatialRequest.TIMEOUT_MS);
             String wireValue = String.format(Locale.ROOT, "%02X", targetMode);
-            dispatchPanelCommand(panel.address, source, "hyperpods_spatial", wireValue,
-                false, () -> {
-                    panel.optimisticSpatial = -1;
-                    synchronizePanels();
-                });
+            dispatchPanelCommand(request.address, row, "hyperpods_spatial", wireValue,
+                false, () -> endSpatial(request));
         } catch (RuntimeException error) {
+            endSpatial(request);
             DiagnosticLog.w("HyperPods-XL", "Native spatial audio mode change unavailable", error);
         }
     }
@@ -881,8 +889,12 @@ final class NativeControlPanelAdapter {
         Context context = source.getContext().getApplicationContext();
         pendingCommands.incrementAndGet();
         try { commands.execute(() -> {
+            boolean spatial = "hyperpods_spatial".equals(key);
+            boolean reject = spatial;
             try {
-                if (!fresh(target) && !standby && !preferences.getBoolean("smart_routing_awake", false)) return;
+                if (spatial) {
+                    if (!fresh(target) || !spatialReady()) return;
+                } else if (!fresh(target) && !standby && !preferences.getBoolean("smart_routing_awake", false)) return;
                 BluetoothManager manager = context.getSystemService(BluetoothManager.class);
                 if (manager == null || manager.getAdapter() == null) return;
                 Bundle request = new Bundle();
@@ -890,13 +902,14 @@ final class NativeControlPanelAdapter {
                 request.putString("extra_value", wireValue);
                 request.putParcelable(BluetoothDevice.EXTRA_DEVICE, manager.getAdapter().getRemoteDevice(target));
                 Bundle result = context.getContentResolver().call(REPOSITORY, "airpodsRepository", "send_command", request);
-                if (result == null || result.getInt("extra_command_state", 0) != 1) {
+                reject = result == null || result.getInt("extra_command_state", 0) != 1;
+                if (reject) {
                     DiagnosticLog.w("HyperPods-XL", "Native " + key + " " + wireValue + " was not accepted");
-                    main.post(onRejected);
                 }
             } catch (RuntimeException error) {
                 DiagnosticLog.w("HyperPods-XL", "Native " + key + " command unavailable", error);
             } finally {
+                if (reject) main.post(onRejected);
                 pendingCommands.decrementAndGet();
             }
         }); } catch (RuntimeException error) {
@@ -2188,6 +2201,7 @@ final class NativeControlPanelAdapter {
         private final TextView labelView;
         private final CompoundButton switchView;
         private final Spinner modeSpinner;
+        private final ProgressBar modeProgress;
         private final ArrayAdapter<String> spinnerAdapter;
         private int accentColor = 0xFF3482FF;
         private int mutedColor = 0x99808080;
@@ -2197,6 +2211,7 @@ final class NativeControlPanelAdapter {
         private int currentMode;
         private boolean calibrated;
         private boolean updatingSpinner;
+        private String openedFor;
         private ModeSelectHandler modeHandler;
 
         PanelToggleRow(Context context, ViewGroup card, View title, String symbolGlyph, int labelRes,
@@ -2230,6 +2245,12 @@ final class NativeControlPanelAdapter {
 
             if (menuMode) {
                 switchView = null;
+                modeProgress = new ProgressBar(context, null, android.R.attr.progressBarStyleSmall);
+                modeProgress.setIndeterminate(true);
+                modeProgress.setIndeterminateTintList(ColorStateList.valueOf(accentColor));
+                modeProgress.setVisibility(GONE);
+                int size = Math.round(20f * density);
+                addView(modeProgress, new LayoutParams(size, size));
                 modeSpinner = createMiuixSpinner(context);
                 int dropdownLayout = resourceId(this, "miuix_appcompat_simple_spinner_dropdown_item", "layout");
                 if (dropdownLayout == 0) dropdownLayout = android.R.layout.simple_spinner_dropdown_item;
@@ -2268,6 +2289,11 @@ final class NativeControlPanelAdapter {
                     @Override
                     public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
                         if (updatingSpinner || modeHandler == null || position == currentMode) return;
+                        // Spinner commits locally before dispatching this callback.
+                        // Undo that selection even when a freshness or debounce guard rejects it.
+                        selectConfirmedMode();
+                        if (!PanelToggleRow.this.isEnabled() || !isShown()) return;
+                        if (openedFor != null && !openedFor.equalsIgnoreCase(preferences.getString("address", ""))) return;
                         modeHandler.onSelect(position);
                     }
 
@@ -2279,9 +2305,12 @@ final class NativeControlPanelAdapter {
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
                 setOnClickListener(clicked -> {
-                    if (isAttachedToWindow()) modeSpinner.performClick();
+                    if (!isEnabled() || !isAttachedToWindow()) return;
+                    openedFor = preferences.getString("address", "");
+                    modeSpinner.performClick();
                 });
             } else {
+                modeProgress = null;
                 modeSpinner = null;
                 spinnerAdapter = null;
                 switchView = createSystemSwitch(context);
@@ -2403,8 +2432,11 @@ final class NativeControlPanelAdapter {
             this.currentMode = mode;
             this.calibrated = calibrated;
             if (handler != null) this.modeHandler = handler;
-            setEnabled(enabled);
-            setClickable(enabled);
+            setEnabled(enabled && !pending);
+            setClickable(enabled && !pending);
+            modeSpinner.setEnabled(enabled && !pending);
+            modeSpinner.setVisibility(pending ? GONE : VISIBLE);
+            modeProgress.setVisibility(pending ? VISIBLE : GONE);
             float targetAlpha = (enabled || pending) ? 1.0f : DISABLED_ALPHA;
             if (getAlpha() != targetAlpha) setAlpha(targetAlpha);
             boolean active = mode != SpatialWire.MODE_OFF;
@@ -2414,9 +2446,13 @@ final class NativeControlPanelAdapter {
                 menuTint = tint;
                 if (spinnerAdapter != null) spinnerAdapter.notifyDataSetChanged();
             }
-            if (modeSpinner != null && modeSpinner.getSelectedItemPosition() != mode) {
+            selectConfirmedMode();
+        }
+
+        private void selectConfirmedMode() {
+            if (modeSpinner.getSelectedItemPosition() != currentMode) {
                 updatingSpinner = true;
-                modeSpinner.setSelection(mode, false);
+                modeSpinner.setSelection(currentMode, false);
                 modeSpinner.post(() -> updatingSpinner = false);
             }
         }

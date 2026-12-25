@@ -1,6 +1,13 @@
 #include "aeld_packet.h"
 
 #include <string.h>
+#include <time.h>
+
+static uint64_t packetTimeUs() {
+    timespec t{};
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return uint64_t(t.tv_sec) * 1000000 + t.tv_nsec / 1000;
+}
 
 namespace aeld {
 
@@ -20,12 +27,13 @@ Packetizer::Packetizer(uint16_t mtu, Allocate allocate, Enqueue enqueue)
 bool Packetizer::add(const uint8_t* au, size_t size) {
     if (!au || size == 0 || size > kAuSizeMax || kAuHeaderSize + size > capacity_) return false;
     if (bytes_ + kAuHeaderSize + size > capacity_ && !flush()) return false;
+    if (frames_ == 0 && max_frames_ == 2) first_us_ = packetTimeUs();
     write_au_header(staged_ + bytes_, sequence_, static_cast<uint16_t>(size));
     memcpy(staged_ + bytes_ + kAuHeaderSize, au, size);
     bytes_ += kAuHeaderSize + size;
     ++frames_;
     sequence_ = static_cast<uint16_t>((sequence_ + 1) & 0x0fff);
-    return frames_ < kFramesPerPacket || flush();
+    return frames_ < max_frames_ || flush();
 }
 
 bool Packetizer::flush() {
@@ -46,9 +54,14 @@ bool Packetizer::flush() {
     // A2DP_GetPacketTimestamp reads the RTP timestamp from the start of the data.
     memcpy(data, &timestamp, sizeof(timestamp));
     memcpy(data + kMediaOffset, staged_, bytes);
-    // A refusal (the stack flushing its queue on suspend, or the queue full) drops the packet;
-    // the stream itself goes on.
-    enqueue_(packet, frames, frames * kPcmBytesPerFrame);
+    // On shennong the callback frees the packet when TX is flushing. Even a
+    // false return transfers ownership. Never replay or access this buffer.
+    if (max_frames_ == 2) {
+        const uint64_t held = packetTimeUs() - first_us_;
+        hold_us += held;
+        if (held > max_hold_us) max_hold_us = held;
+    }
+    if (!enqueue_(packet, frames, frames * kPcmBytesPerFrame)) ++refusals_;
     return true;
 }
 
@@ -59,6 +72,7 @@ void Packetizer::discard() {
 
 void Packetizer::reset() {
     discard();
+    refusals_ = 0;
     sequence_ = 1;
     timestamp_ = 0;
 }

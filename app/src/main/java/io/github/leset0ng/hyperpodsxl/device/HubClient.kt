@@ -61,6 +61,7 @@ class HubClient(
     private val scope=CoroutineScope(SupervisorJob()+dispatcher)
     private val binderLock = Any()
     @Volatile private var hub:IBinder?=null
+    internal fun diagnosticEndpoint(): IBinder? = hub
     private var hubDeath:IBinder.DeathRecipient?=null
     private val callbackLock = Any()
     private var activeCallback: IBinder? = null

@@ -20,6 +20,11 @@ import io.github.leset0ng.hyperpodsxl.i18n.rememberStrings
 import io.github.leset0ng.hyperpodsxl.i18n.setAppLanguage
 import io.github.leset0ng.hyperpodsxl.ui.AppearancePreferences
 import io.github.leset0ng.hyperpodsxl.ui.SettingsCatalog
+import io.github.leset0ng.hyperpodsxl.ui.ProtectionSetting
+import io.github.leset0ng.hyperpodsxl.ui.XiaomiVolumeSetting
+import io.github.leset0ng.hyperpodsxl.ui.xiaomiVolumeVisible
+import io.github.leset0ng.hyperpodsxl.ui.protectionVisible
+import io.github.leset0ng.hyperpodsxl.ui.protectionSummary
 import io.github.leset0ng.hyperpodsxl.ui.SettingsToggle
 import io.github.leset0ng.hyperpodsxl.ui.LocalChangeUiStyle
 import io.github.leset0ng.hyperpodsxl.ui.LocalLogExport
@@ -94,6 +99,26 @@ private fun LazyListScope.AudioSettings(state: PodsState, onSystemBluetooth: () 
                         AvailableControls(state, group.controlIds, navigate)
                         SettingsFootnote(strings(R.string.loud_sound_reduction_footnote))
                     }
+                }
+            }
+            "en352" -> if (protectionVisible(state)) item(key) {
+                Column {
+                    SettingsCard {
+                        ProtectionSetting(state, strings) { title, checked, enabled, update ->
+                            ToggleRow(title, "", checked, enabled, update)
+                        }
+                    }
+                    SettingsFootnote(protectionSummary(state, strings))
+                }
+            }
+            "xiaomiVolume" -> if (xiaomiVolumeVisible(state)) item(key) {
+                Column {
+                    SettingsCard {
+                        XiaomiVolumeSetting(state, strings) { title, checked, enabled, update ->
+                            ToggleRow(title, "", checked, enabled, update)
+                        }
+                    }
+                    SettingsFootnote(strings(R.string.xl_ce_help))
                 }
             }
             "equalizer" -> state.equalizer?.takeIf { it.size >= 4 }?.let { equalizer ->

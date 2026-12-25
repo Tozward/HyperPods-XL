@@ -82,10 +82,7 @@ data class SpatialState(
         .put("compatible", compatible).put("bridge", bridge)
         .put("headAvailable", headAvailable).put("nativeActive", nativeActive)
         .put("status", status.ifBlank { strings(R.string.waiting_system_spatial) })
-        .put("motionActive", motionActive)
-        .put("motionStatus", motionStatus.ifBlank { strings(R.string.motion_not_started) })
-        .put("packets", packets).put("poses", poses).put("rate", rate)
-        .put("vector", vector.joinToString(","))
+        // MotionDiagnosticClient adds the live app-only sample when the snapshot is exported.
         .put("calibrated", calibrated).put("calibrationStep", calibrationStep).put("collecting", collecting)
         .put("testPlaying", testPlaying).put("testStatus", testStatus.ifBlank { strings(R.string.spatial_test_description) })
         .put("selfTesting", selfTesting)

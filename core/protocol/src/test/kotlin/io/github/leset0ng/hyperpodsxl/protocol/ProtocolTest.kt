@@ -131,6 +131,37 @@ class ProtocolTest {
         assertFalse(ProximityCodec.matchesIdentity("AA:BB:CC:DD:EE:FF",ByteArray(2)))
         assertNull(ProximityCodec.decode(ByteArray(4)))
     }
+    @Test fun onlyRecentReopenCreditsDeliveryAndAlwaysKeepsHalfTheSettle() {
+        fun delay(age: Long, enabled: Boolean, closed: Boolean): Long? {
+            val session = LidSession(3000, 300, 15000)
+            if (closed) session.observe(false, 1000, 1000, enabled)
+            session.observe(true, 6000, 6000 + age, enabled)
+            return session.confirmationDelay(6000 + age)
+        }
+        assertEquals(300L, delay(100, false, true))
+        assertEquals(300L, delay(100, true, false))
+        assertEquals(200L, delay(100, true, true))
+        assertEquals(150L, delay(200, true, true))
+        assertEquals(300L, delay(301, true, true))
+        assertNull(delay(15001, true, true))
+        assertNull(delay(-1, true, true))
+    }
+    @Test fun creditedReopenStillHonorsCloseCooldownAndOrdering() {
+        val session = LidSession(3000, 300, 15000)
+        session.observe(false, 1000, 1000, true)
+        session.observe(true, 6000, 6200, true)
+        assertFalse(session.confirm(6349))
+        session.observe(false, 6320, 6349, true)
+        assertFalse(session.confirm(6350))
+        assertFalse(session.observe(true, 6300, 6400, true))
+        session.observe(true, 7000, 7100, true)
+        assertFalse(session.confirm(7299))
+        assertTrue(session.confirm(7300))
+        assertFalse(session.confirm(7301))
+        session.observe(false, 7500, 7500, true)
+        session.observe(true, 7900, 8000, true)
+        assertFalse(session.confirm(8500))
+    }
     @Test fun addressRotationAndSilenceDoNotDuplicatePopup() {
         val session = LidSession()
         assertTrue(session.observe(true,10000,10000))

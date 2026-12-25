@@ -623,4 +623,19 @@
     <string name="smart_routing_claimed_log">"Reclaimed AirPods audio to this device"</string>
     <string name="place_both_airpods_anc">"Place both AirPods in your ears to use Noise Cancellation"</string>
     <string name="place_both_airpods_adaptive">"Place both AirPods in your ears to use Adaptive"</string>
+    <string name="en352_title">EN 352 Hearing Protection</string>
+    <string name="en352_disabled">EN 352 protection is switched off.</string>
+    <string name="en352_off">Hearing protection is inactive in Off mode.</string>
+    <string name="en352_environment">Loud Sound Reduction is off. Protection is inactive in this mode.</string>
+    <string name="en352_unknown">Enabled. Mode or limit unconfirmed.</string>
+    <string name="en352_limit">Reported media limit 82 dBA. This is not a sound level measurement. Protection depends on fit and mode.</string>
+    <string name="en352_question">Turn off EN 352 hearing protection?</string>
+    <string name="en352_warning">The media limit may no longer apply and playback can get louder. Pause and lower the volume first.</string>
+    <string name="en352_confirm">Turn off</string>
+    <string name="xl_ce_title">Xiaomi volume compensation</string>
+    <string name="xl_ce_help">Adds up to 3.5 dB within available peak headroom for these AirPods with XL Dolby spatial audio. System volume and EN 352 settings stay unchanged.</string>
+    <string name="xl_ce_question">Enable Xiaomi volume compensation?</string>
+    <string name="xl_ce_warning">Playback may become louder suddenly. Pause and lower the volume first. This setting persists when these AirPods reconnect.</string>
+    <string name="xl_ce_confirm">Enable</string>
+    <string name="xl_ce_failed">Could not save. Check the AirPods and framework connections.</string>
 </resources>

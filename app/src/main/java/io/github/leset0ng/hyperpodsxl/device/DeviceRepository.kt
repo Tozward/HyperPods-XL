@@ -253,7 +253,8 @@ object DeviceRepository {
     }
     @Suppress("MissingPermission")
     fun bind(device: BluetoothDevice) {
-        if (state.value.running) stop()
+        // A visible page can have a diagnostic-only client whose HELLO carried no address.
+        if (hubClient != null) stop()
         app.getSharedPreferences("app",Context.MODE_PRIVATE).edit().putString("address",device.address).putString("name",device.name ?: "AirPods").remove("product").apply()
         update { PodsState(name=device.name ?: "AirPods", address=device.address,framework=it.framework,frameworkApi=it.frameworkApi,popupEnabled=it.popupEnabled,earAutomation=it.earAutomation,connectionPopup=it.connectionPopup,autoConnect=it.autoConnect,nativePopup=it.nativePopup,batteryAlerts=it.batteryAlerts,
             externalBridgeEnabled = it.externalBridgeEnabled, statusBarBattery = it.statusBarBattery,
@@ -311,6 +312,7 @@ object DeviceRepository {
     }
 
     fun reconnect() {
+        if (state.value.address.isBlank()) return start()
         (hubClient ?: ensureHubClient()).reconnect()
     }
 
@@ -553,7 +555,8 @@ object DeviceRepository {
             }
             s.copy(
                 hub=h,
-                running=true,
+                // A live hub is not a bound headset session.
+                running = s.address.isNotBlank() && bound,
                 batteries=if(bound)readings else s.batteries,
                 lidOpen=when(h.lid){HubBundles.LID_OPEN->true;HubBundles.LID_CLOSED->false;else->null},
                 broadcasts=h.broadcasts,trustedBroadcasts=h.trusted,proximityCandidates=h.candidates,identityMatches=h.matches,
@@ -608,7 +611,8 @@ object DeviceRepository {
                 .put("nativePopup",s.nativePopup).put("nativePopupStatus",s.nativePopupStatus.resolve(strings)).put("batteryAlerts",s.batteryAlerts).put("autoConnect",s.autoConnect)
                 .put("earAutomation",s.earAutomation).put("earDetectionStatus",s.earDetectionStatus.resolve(strings))
                 .put("wearingPrimary",s.wearing?.primary?.name).put("wearingSecondary",s.wearing?.secondary?.name)
-                .put("spatial",s.spatial.diagnostic(strings))
+                .put("spatial", MotionDiagnosticClient.fill(s.spatial.diagnostic(strings),
+                    hubClient?.diagnosticEndpoint(), s.address, s.connected))
                 .put("conversation",s.conversation.diagnostic(strings))
                 .put("equalizer",s.equalizer?.joinToString(","))
                 .put("battery",batterySummary()).put("controls",JSONObject(s.controls.mapKeys{it.key.toString()}.mapValues{it.value.joinToString(",")}))

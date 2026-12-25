@@ -14,7 +14,8 @@ import kotlin.math.sqrt
  * 1-IMU adaptive head-tracking recenterer modeled after macOS CoreMotion's
  * CMBleedToZero + CMAudioPerceptualFilter pipeline.
  *
- * All orientation math operates in the calibrated HID head frame where:
+ * The calibration maps infinitesimal rotations to the following HID axis signs.
+ * Its components are not independent Euler angles.
  * - hid[0] = -pitch (up is negative X)
  * - hid[1] = -roll  (right tilt is negative Y)
  * - hid[2] = +yaw   (right turn is positive Z)
@@ -96,6 +97,10 @@ class AdaptiveHeadTracker {
     private var currentYawBias: Double = 0.0
     private var targetYawBias: Double = 0.0
 
+    // Hysteresis applies to learning the neutral yaw only, never to rendering.
+    private var tiltGuard = false
+    private var quietAnchorYaw = 0.0
+    private var hasQuietAnchor = false
     private var quiescentDurationSec: Double = 0.0
     private var nonQuiescentDurationSec: Double = 0.0
     private var btzHorizonSec: Double = BASE_BTZ_HORIZON_SEC
@@ -132,6 +137,8 @@ class AdaptiveHeadTracker {
     }
 
     private fun resetBtzState() {
+        hasQuietAnchor = false
+        tiltGuard = false
         quiescentDurationSec = 0.0
         nonQuiescentDurationSec = 0.0
         btzHorizonSec = BASE_BTZ_HORIZON_SEC
@@ -208,21 +215,47 @@ class AdaptiveHeadTracker {
             neutralX = qx; neutralY = qy; neutralZ = qz; neutralW = qw
         }
 
+        // A gap in sensor delivery is not evidence of stillness. Keep the
+        // manual reference and accumulated bias, forget only the pending sweep.
+        val interrupted = prevTimestampMs >= 0L &&
+            (timestampMs < prevTimestampMs || timestampMs - prevTimestampMs > 250L)
         val dt = computeDtSeconds(timestampMs)
-        // rawVector = (ref.inverse() * normQ).rotationVector()
+        if (interrupted) {
+            resetBtzState()
+            targetYawBias = currentYawBias
+        }
+        // Reference-relative unit quaternion, before taking any principal logarithm.
         val rx = neutralX; val ry = neutralY; val rz = neutralZ; val rw = neutralW
         val dx = rw * qx - rx * qw - ry * qz + rz * qy
         val dy = rw * qy + rx * qz - ry * qw - rz * qx
         val dz = rw * qz - rx * qy + ry * qx - rz * qw
         val dw = rw * qw + rx * qx + ry * qy + rz * qz
-        rotationVectorInto(dx, dy, dz, dw, scratchRaw)
+        scratchRaw[0] = dx; scratchRaw[1] = dy; scratchRaw[2] = dz
         applyUnchecked(calMatrix, scratchRaw, scratchHid)
-        val rawYaw = scratchHid[2]
+        // Map the full rotation into the renderer basis. The HID matrix
+        // can be a reflection. The Y sign makes the quaternion axis map a
+        // proper rotation for both handednesses while preserving X and Z.
+        val m = calMatrix
+        val det = m[0] * (m[4]*m[8] - m[5]*m[7]) +
+            m[1] * (m[5]*m[6] - m[3]*m[8]) + m[2] * (m[3]*m[7] - m[4]*m[6])
+        val handed = if (det < 0.0) -1.0 else 1.0
+        val x = scratchHid[0]; val y = scratchHid[1]; val z = scratchHid[2]
+        // Compare head-up with the reference up, including roll and inversion.
+        // Do not learn heading from an ill-conditioned horizontal projection.
+        // Enter at 45 degrees tilt, leave at 35. Resume with a fresh quiet timer.
+        val up = 1.0 - 2.0 * (x*x + y*y)
+        val guarded = up < if (tiltGuard) 0.8191520442889918 else 0.7071067811865476
+        if (guarded != tiltGuard) {
+            resetBtzState()
+            targetYawBias = currentYawBias
+            tiltGuard = guarded
+        }
+        val learn = !guarded && !interrupted && dt > 0.0
 
         // computeRates
         var angularSpeed = 0.0
         var yawRate = 0.0
-        if (hasPrev && dt > 0.0) {
+        if (hasPrev && learn) {
             val px = prevX; val py = prevY; val pz = prevZ; val pw = prevW
             val ex = pw * qx - px * qw - py * qz + pz * qy
             val ey = pw * qy + px * qz - py * qw - pz * qx
@@ -240,12 +273,25 @@ class AdaptiveHeadTracker {
         hasPrev = true
         prevX = qx; prevY = qy; prevZ = qz; prevW = qw
 
-        if (dt > 0.0) {
-            updateBtzAndPerceptualFilter(rawYaw, angularSpeed, yawRate, dt)
+        if (learn) {
+            val right = 2.0 * (dw*z - handed*x*y)
+            val forward = 1.0 - 2.0 * (x*x + z*z)
+            updateBtzAndPerceptualFilter(atan2(right, forward), angularSpeed, yawRate, dt)
         }
 
-        val correctedYaw = normalizeAngle(scratchHid[2] - currentYawBias)
-        MotionCalibration.toHeadToStageInto(scratchHid[0], scratchHid[1], correctedYaw, out)
+        // Left multiply by Rz(-bias) in the reference frame. Never decompose
+        // the rendered pose into heading/elevation or discard the roll axis.
+        // DolbyHidl subsequently maps (rx,ry,rz) to (rx,-ry,-rz).
+        val vx = -x
+        val vy = -handed*y
+        if (currentYawBias == 0.0) {
+            rotationVectorInto(vx, vy, z, dw, out)
+        } else {
+            val half = currentYawBias * 0.5
+            val c = cos(half)
+            val s = sin(half)
+            rotationVectorInto(c*vx + s*vy, c*vy - s*vx, c*z - s*dw, c*dw + s*z, out)
+        }
     }
 
     private fun rotationVectorInto(x: Double, y: Double, z: Double, w: Double, out: DoubleArray) {
@@ -292,21 +338,32 @@ class AdaptiveHeadTracker {
             slowTurnDurationSec = 0.0
         }
 
-        // 2. CMBleedToZero::updateMutualQuiescence (1-IMU)
-        if (angularSpeed <= QUIESCENT_SPEED_RAD_S) {
-            quiescentDurationSec += dt
-            nonQuiescentDurationSec = max(0.0, nonQuiescentDurationSec - dt)
-        } else {
-            nonQuiescentDurationSec += dt
-            if (nonQuiescentDurationSec > NON_QUIESCENT_GRACE_SEC) {
-                quiescentDurationSec = 0.0
-                if (inBtz) {
-                    inBtz = false
-                    slowTurnShortened = false
-                    btzHorizonSec = BASE_BTZ_HORIZON_SEC
-                }
+        // The grace period tolerates jitter in the quiet timer, never in
+        // the rendered angle. A deliberate movement also invalidates a stale
+        // sweep target. Use net displacement to catch slow turns below 10°/s.
+        val moving = angularSpeed > QUIESCENT_SPEED_RAD_S
+        if (!hasQuietAnchor) {
+            hasQuietAnchor = true
+            quietAnchorYaw = rawYaw
+        }
+        if (moving) nonQuiescentDurationSec = min(NON_QUIESCENT_GRACE_SEC + 1e-6, nonQuiescentDurationSec + dt)
+        else nonQuiescentDurationSec = max(0.0, nonQuiescentDurationSec - dt)
+        if (nonQuiescentDurationSec > NON_QUIESCENT_GRACE_SEC ||
+            abs(normalizeAngle(rawYaw - quietAnchorYaw)) > 0.034906585) { // 2°
+            quiescentDurationSec = 0.0
+            quietAnchorYaw = rawYaw
+            targetYawBias = currentYawBias
+            if (inBtz) {
+                inBtz = false
+                slowTurnShortened = false
+                btzHorizonSec = BASE_BTZ_HORIZON_SEC
             }
         }
+        if (moving) {
+            targetYawBias = currentYawBias
+            return
+        }
+        quiescentDurationSec += dt
 
         // 3. Off-center duration & keepBoresightCentered / 15s shorten
         val yawDeviation = abs(normalizeAngle(rawYaw - currentYawBias))
@@ -315,7 +372,7 @@ class AdaptiveHeadTracker {
             if (!inBtz && offCenterDurationSec > OFF_CENTER_SHORTEN_THRESHOLD_SEC && btzHorizonSec > OFF_CENTER_SHORTEN_HORIZON_SEC) {
                 btzHorizonSec = OFF_CENTER_SHORTEN_HORIZON_SEC
             }
-            if (offCenterDurationSec > KEEP_BORESIGHT_CENTERED_SEC) {
+            if (offCenterDurationSec > KEEP_BORESIGHT_CENTERED_SEC && quiescentDurationSec >= SLOW_TURN_SHORTEN_HORIZON_SEC) {
                 inBtz = true
                 targetYawBias = rawYaw
                 offCenterDurationSec = 0.0

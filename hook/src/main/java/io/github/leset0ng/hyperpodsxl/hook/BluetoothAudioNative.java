@@ -13,6 +13,7 @@ final class BluetoothAudioNative {
     static native boolean installed();
     static native int status();
     static native void setTarget(long address);
+    static native void setCeRestore(boolean requested);
     static native void setEnabled(boolean enabled);
     static native void setSystemSpatializer(boolean active);
     static native void setPose(float x, float y, float z, long captured);

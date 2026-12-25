@@ -171,6 +171,7 @@ class ControlCommands(private val allowed: (Int, List<Int>) -> Boolean, private 
         const val MODE = 0x0d
         const val CONVERSATION = 0x28
         const val ADAPTIVE = 0x2e
+        const val PPE = 0x37 // AirPods Pro 3 EN 352. 0x38 is report-only.
         const val CALL = 0x24
         /** Not an AACP control id; the equalizer has its own packet. */
         const val EQUALIZER = 256
@@ -190,14 +191,14 @@ class ControlCommands(private val allowed: (Int, List<Int>) -> Boolean, private 
         @JvmStatic
         fun valuesForWrite(id: Int, value: Int, current: List<Int>): List<Int> =
             // LibrePods sends AUTO_ANC_STRENGTH as one byte; the packet encoder zero-pads it.
-            if (id == ADAPTIVE || id == LOUD_SOUND_REDUCTION) listOf(value) else listOf(value) + current.drop(1).take(3)
+            if (id == ADAPTIVE || id == LOUD_SOUND_REDUCTION || id == PPE) listOf(value) else listOf(value) + current.drop(1).take(3)
 
         @JvmStatic
         fun allowed(id: Int, values: List<Int>): Boolean {
             if (values.size !in 1..4 || !values.all { it in 0..255 }) return false
             val v0 = values[0]
             return when (id) {
-                LOUD_SOUND_REDUCTION -> values.size == 1 && v0 in 1..2
+                PPE, LOUD_SOUND_REDUCTION -> values.size == 1 && v0 in 1..2
                 0x0d -> v0 in 1..4
                 0x1b, 0x28, 0x26, 0x34, 0x0a, 0x25, 0x35 -> v0 in 1..2
                 0x01, 0x17, 0x18, 0x23 -> v0 in 0..2

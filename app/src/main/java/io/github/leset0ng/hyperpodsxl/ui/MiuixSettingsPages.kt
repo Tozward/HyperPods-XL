@@ -49,6 +49,22 @@ internal fun LazyListScope.miuixSettingsPageContent(
 private fun LazyListScope.audioSettings(state: PodsState, onSystemBluetooth: () -> Unit, navigate: (String) -> Unit, strings: Strings) {
     SettingsCatalog.audioSectionOrder.forEach { key ->
         when (key) {
+            "en352" -> if (protectionVisible(state)) {
+                miuixGroupedItems(key, listOf(key)) {
+                    ProtectionSetting(state, strings) { title, checked, enabled, update ->
+                        ToggleRow(title, "", checked, enabled, update)
+                    }
+                }
+                miuixFootnote("en352Help", protectionSummary(state, strings))
+            }
+            "xiaomiVolume" -> if (xiaomiVolumeVisible(state)) {
+                miuixGroupedItems(key, listOf(key)) {
+                    XiaomiVolumeSetting(state, strings) { title, checked, enabled, update ->
+                        ToggleRow(title, "", checked, enabled, update)
+                    }
+                }
+                miuixFootnote("xiaomiVolumeHelp", strings(R.string.xl_ce_help))
+            }
             "equalizer" -> state.equalizer?.takeIf { it.size >= 4 }?.let { equalizer ->
                 miuixGroupedItems(key, listOf(key)) {
                     RowItem("均衡器", value = if (equalizer[0] == 2) "自定" else "关闭") { navigate("equalizer") }

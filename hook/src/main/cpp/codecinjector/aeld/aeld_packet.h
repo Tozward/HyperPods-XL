@@ -40,8 +40,10 @@ public:
     Packetizer(uint16_t mtu, Allocate allocate, Enqueue enqueue);
     // Payload bytes one packet can carry for this peer.
     size_t capacity() const { return capacity_; }
+    void use_pairs(bool active) { max_frames_ = active ? 2 : kFramesPerPacket; }
+    uint64_t hold_us = 0, max_hold_us = 0;
     // Adds one access unit, sending the open packet first when the AU does not fit, and sending
-    // the packet once it holds three. False when the AU is invalid or no packet buffer was
+    // the packet once it reaches the selected frame limit. False when the AU is invalid or no packet buffer was
     // available; a packet the stack refuses is dropped.
     bool add(const uint8_t* au, size_t size);
     // Sends a partly filled packet (false when no packet buffer was available).
@@ -50,16 +52,21 @@ public:
     void discard();
     // New stream: drops the open packet, sequence back to 1, timestamp to 0.
     void reset();
+    uint32_t pending_frames() const { return frames_; }
+    uint32_t refusals() const { return refusals_; }
     uint16_t sequence() const { return sequence_; }
     uint32_t timestamp() const { return timestamp_; }
 
 private:
     Allocate allocate_ = nullptr;
     Enqueue enqueue_ = nullptr;
+    uint32_t max_frames_ = kFramesPerPacket;
+    uint64_t first_us_ = 0;
     size_t capacity_ = 0;
     uint8_t staged_[kPayloadMax];
     size_t bytes_ = 0;
     uint32_t frames_ = 0;
+    uint32_t refusals_ = 0;
     uint16_t sequence_ = 1;
     uint32_t timestamp_ = 0;
 };

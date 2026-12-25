@@ -287,14 +287,17 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
                 }
 
                 @Override public void onConnectedDevices(Event.ConnectedDevices devices) {
+                    if (host.spatialTracker != null) host.spatialTracker.onMotionRoute(devices);
                     if (host.smartRouting != null) host.smartRouting.onConnectedDevices(devices);
                 }
 
                 @Override public void onAudioSource(Event.AudioSource source) {
+                    if (host.spatialTracker != null) host.spatialTracker.onMotionRoute(source);
                     if (host.smartRouting != null) host.smartRouting.onAudioSource(source);
                 }
 
                 @Override public void onSmartRouting(Event.SmartRouting routing) {
+                    if (host.spatialTracker != null) host.spatialTracker.onMotionRoute(routing);
                     if (host.smartRouting != null) host.smartRouting.onSmartRouting(routing);
                 }
 
@@ -523,10 +526,10 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
     }
 
     private void hookWearPlayback(HyperPodsModule module, ClassLoader loader) throws ReflectiveOperationException {
-        // AirCore also sends play/pause for wear reports. EarDetectionController applies the
-        // user's preference while the app is receiving these reports on the shared socket.
+        // HostEarDetection owns playback while the bound native control session is live.
+        // Older builds call this t, shennong calls it v. Do not intercept the state callback.
         Class<?> wearManager = Class.forName("d2.a", false, loader);
-        Method playback = wearManager.getDeclaredMethod("t", Context.class, BluetoothDevice.class,
+        Method playback = AirCoreMethods.unique(wearManager, boolean.class, Context.class, BluetoothDevice.class,
             int.class, BluetoothA2dp.class);
         module.hook(playback).intercept(chain -> {
             BluetoothDevice device = (BluetoothDevice) chain.getArg(1);
@@ -535,6 +538,7 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
             }
             return chain.proceed();
         });
+        DiagnosticLog.w(TAG, "AirCore wear hook ready method=" + playback.getName());
     }
 
     private void hookAirCoreRetry(HyperPodsModule module, ClassLoader loader) throws Exception {
@@ -1266,6 +1270,19 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
         return true;
     }
 
+    // Called only through the app-UID-checked Binder. Do not expose poses on the shared state provider.
+    private int motionDiagnostics(Bundle request, Bundle response) {
+        String expected = request.getString("address", "");
+        HostSpatialTracker tracker = spatialTracker;
+        if (tracker == null || expected.isEmpty() || !expected.equalsIgnoreCase(address) || !controlConnected())
+            return HubWire.FAILED;
+        if (!tracker.motionSnapshot(response) || !expected.equalsIgnoreCase(address) || !controlConnected()) {
+            response.clear();
+            return HubWire.FAILED;
+        }
+        return HubWire.OK;
+    }
+
     private int execute(int code, Bundle request, Bundle response) throws Exception {
         synchronized (this) {
             // A retired generation guarantees nothing ran; the app reconnects to the new one.
@@ -1312,6 +1329,8 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
                 scan.refresh();
                 return HubWire.OK;
             }
+            case HubWire.GET_MOTION_DIAGNOSTICS:
+                return motionDiagnostics(request, response);
             case HubWire.GET_STATE:
                 response.putAll(state.toBundle());
                 return HubWire.OK;

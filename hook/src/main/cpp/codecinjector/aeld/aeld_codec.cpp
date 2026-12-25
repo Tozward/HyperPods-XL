@@ -2,14 +2,21 @@
 // encoder (the stack's FDK, Apple's AU framing) with Dolby spatial rendering before encoding.
 
 #include "aeld_codec.h"
+#include "aeld_timing.h"
+#include "audio_reports.h"
+#include <android/log.h>
+#include <unistd.h>
+#include <time.h>
 
 #include <string.h>
+#include <sys/system_properties.h>
 
 #include "aeld_codec_info.h"
 #include "aeld_codec_state.h"
 #include "aeld_fdk.h"
 #include "aeld_packet.h"
 #include "aeld_source.h"
+#include "elf_symbols.h"
 #include "port_api.h"
 
 namespace aeld {
@@ -28,6 +35,65 @@ Allocate allocate;
 std::atomic<bool> ready{false};
 std::atomic<bool> faulted{false};
 unsigned int enqueue_logs;
+bool hidl_session = false;
+TxBoundary tx;
+void* set_flush_backup = nullptr;
+Enqueue stack_enqueue = nullptr;
+bool observe_suspend = false;
+uint64_t previous_tick = 0, previous_packet = 0;
+
+uint64_t now_us() {
+    timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return uint64_t(ts.tv_sec) * 1000000 + ts.tv_nsec / 1000;
+}
+
+struct Window {
+    TimingWindow timing;
+    int worker = 0;
+    unsigned ticks = 0, idle = 0, need = 0, packets = 0, frames = 0, refused = 0;
+    unsigned refused_aus = 0, blocked = 0, raced = 0, deferred = 0;
+    unsigned discarded_aus = 0, discarded_dolby = 0, discarded_pcm = 0;
+    unsigned flush = 0, reset = 0;
+    size_t queue_peak = 0;
+    unsigned samples = 0;
+} window;
+
+// AOSP's local suspend request closes TX before the encoder timer stops.
+// Close our gate before the setter, reopen only after a failed suspend has
+// cleared TX. Normal stop/start also clears the gate in feeding_reset.
+void observe_tx_flush(bool flushing) {
+    auto original = reinterpret_cast<void (*)(bool)>(set_flush_backup);
+    if (flushing) tx.suspend(true);
+    original(flushing);
+    if (!flushing) tx.suspend(false);
+}
+
+void bind_tx_observer(const port::StackApi& stack) {
+    char device[PROP_VALUE_MAX]{};
+    __system_property_get("ro.product.device", device);
+    if (strcmp(device, "shennong") || set_flush_backup) return;
+    void *setter = nullptr, *enqueue = nullptr;
+    port::SymbolQuery queries[] = {
+        {"_Z29btif_a2dp_source_set_tx_flushb", &setter},
+        {"_ZL33btif_a2dp_source_enqueue_callbackP6BT_HDRmj", &enqueue},
+    };
+    auto hook = port::active_hook();
+    auto unhook = port::active_unhook();
+    if (!hook || !unhook || port::resolve_symbols(stack.image, stack.base, queries, 2) != 2 ||
+        !setter || !enqueue) {
+        info("aeld_tx_observer_missing", 0, 0);
+        return;
+    }
+    const int rc = hook(setter, reinterpret_cast<void*>(&observe_tx_flush), &set_flush_backup);
+    if (rc || !set_flush_backup) {
+        if (!rc) unhook(setter);
+        set_flush_backup = nullptr;
+        info("aeld_tx_observer_failed", rc, 0);
+        return;
+    }
+    stack_enqueue = reinterpret_cast<Enqueue>(enqueue);
+}
 
 bool first(unsigned int* counter, unsigned int limit) {
     return __atomic_fetch_add(counter, 1U, __ATOMIC_RELAXED) < limit;
@@ -39,26 +105,106 @@ int16_t to_pcm16(int32_t q823) {
 }
 
 // Dolby works on Q8.23 samples (the SSC encoder's input format).
-void spatialize(int16_t* pcm, size_t frames) {
+bool spatialize(int16_t* pcm, size_t frames, bool resume) {
     int32_t samples[kFrameSamples * 2];
     for (size_t i = 0; i < frames * 2; ++i) samples[i] = int32_t{pcm[i]} * 256;
-    port::spatial().process(samples, frames);
+    if (!port::spatial().processEld(samples, frames, resume)) return false;
     for (size_t i = 0; i < frames * 2; ++i) pcm[i] = to_pcm16(samples[i]);
+    return true;
 }
 
 int encode_frame(void*, const int16_t* pcm, uint8_t* out, size_t capacity) {
-    return encoder.encode(pcm, out, capacity);
+    if (!hidl_session) return encoder.encode(pcm, out, capacity);
+    const auto start = now_us();
+    const int n = encoder.encode(pcm, out, capacity);
+    window.timing.encode = std::max(window.timing.encode, TimingWindow::span(now_us(), start));
+    return n;
+}
+
+uint32_t measure_read(uint8_t* pcm, uint32_t size) {
+    const auto start = now_us();
+    const auto n = read_pcm(pcm, size);
+    const auto elapsed = TimingWindow::span(now_us(), start);
+    window.timing.read = std::max(window.timing.read, elapsed);
+    window.timing.readSlow += elapsed > 5000;
+    return n;
+}
+
+void* measure_allocation(size_t bytes) {
+    const auto start = now_us();
+    void* p = allocate(bytes);
+    window.timing.allocate = std::max(window.timing.allocate, TimingWindow::span(now_us(), start));
+    return p;
 }
 
 bool observe_enqueue(port::BtHdr* packet, size_t frames, uint32_t pcm_bytes) {
     const uint16_t length = packet->len;
+    const auto start = hidl_session ? now_us() : 0;
     const bool result = system_enqueue(packet, frames, pcm_bytes);
-    if (first(&enqueue_logs, 3U)) info("aeld_enqueue", result, length);
+    if (hidl_session) {
+        const auto end = now_us();
+        const auto elapsed = TimingWindow::span(end, start);
+        window.timing.enqueue = std::max(window.timing.enqueue, elapsed);
+        window.timing.writeSlow += elapsed > 5000;
+        if (result) window.timing.packet(end, previous_packet);
+        ++window.packets;
+        window.frames += frames;
+        if (!result) {
+            ++window.refused;
+            window.refused_aus += frames;
+            if (tx.blocked()) ++window.raced;
+        }
+    }
+    if (first(&enqueue_logs, 3U)) {
+        const auto report = [result, length] { info("aeld_enqueue", result, length); };
+        if (hidl_session) port::audioReports.post(report);
+        else report();
+    }
     return result;
+}
+
+void count_boundary() {
+    if (!hidl_session) return;
+    window.discarded_aus += packets.pending_frames() + source.awaiting_packet();
+    window.discarded_dolby += source.awaiting_dolby();
+    window.discarded_pcm += source.buffered_bytes();
+}
+
+void report_window() {
+    port::audioReports.post([w=window, hold=packets.hold_us, longest=packets.max_hold_us,
+            lost=port::audioReports.losses(), end=now_us()] {
+        const auto& t = w.timing;
+        __android_log_print(ANDROID_LOG_WARN, "HyperPods-Audio",
+            "stage=aeld event=window tid=%d endUs=%llu ticks=%u packets=%u frames=%u idle=%u short=%u "
+            "queuePeak=%zu samples=%u refused=%u refusedAu=%u blocked=%u raced=%u flush=%u reset=%u "
+            "discardedAu=%u discardedDolby=%u discardedBytes=%u deferred=%u holdUs=%llu maxHoldUs=%llu lostReports=%u",
+            w.worker, (unsigned long long)end, w.ticks, w.packets, w.frames, w.idle, w.need,
+            w.queue_peak, w.samples, w.refused, w.refused_aus, w.blocked, w.raced, w.flush, w.reset,
+            w.discarded_aus, w.discarded_dolby, w.discarded_pcm, w.deferred,
+            (unsigned long long)hold, (unsigned long long)longest, lost);
+        __android_log_print(ANDROID_LOG_WARN, "HyperPods-Audio",
+            "stage=aeld event=deadline tid=%d endUs=%llu tickGapUs=%u packetGapUs=%u callbackUs=%u "
+            "readUs=%u encodeUs=%u allocUs=%u enqueueUs=%u ticksOver15=%u packetsOver30=%u "
+            "callbacksOver10=%u readsOver5=%u writesOver5=%u maxBurst=%u",
+            w.worker, (unsigned long long)end, t.tickGap, t.packetGap, t.callback,
+            t.read, t.encode, t.allocate, t.enqueue, t.lateTicks, t.latePackets, t.slow,
+            t.readSlow, t.writeSlow, t.maxBurst);
+    });
+    packets.hold_us = packets.max_hold_us = 0;
+    window = {};
 }
 
 void cleanup() {
     ready.store(false);
+    count_boundary();
+    if (hidl_session && (window.ticks || window.reset || window.flush)) {
+        report_window();
+    }
+    port::audioReports.stop();
+    previous_tick = previous_packet = 0;
+    tx.reset();
+    hidl_session = false;
+    observe_suspend = false;
     port::spatial().stop();
     encoder.close();
     packets.reset();
@@ -75,9 +221,16 @@ void init(const PeerParams* peer, void*, Read read, Enqueue enqueue) {
     }
     read_pcm = read;
     system_enqueue = enqueue;
-    packets = Packetizer(peer->mtu, allocate, observe_enqueue);
     enqueue_logs = 0;
     info("dolby_started", port::spatial().start(48000, kFrameSamples), 0);
+    hidl_session = port::spatial().uses_hidl();
+    packets = Packetizer(peer->mtu, hidl_session ? measure_allocation : allocate, observe_enqueue);
+    if (hidl_session && !port::audioReports.start()) info("audio_reports_unavailable", 0, 0);
+    observe_suspend = hidl_session && stack_enqueue && enqueue == stack_enqueue;
+    if (hidl_session) info("aeld_tx_observer", observe_suspend, stack_enqueue != nullptr);
+    packets.use_pairs(hidl_session);
+    source.center_ticks(hidl_session);
+    window = {};
     ready.store(true);
     info("aeld_encoder_init", peer->mtu, static_cast<int>(packets.capacity()));
     port::note_encoder_rate(48000);
@@ -86,6 +239,10 @@ void init(const PeerParams* peer, void*, Read read, Enqueue enqueue) {
 // Suspend / start: AAC-ELD predicts across frames, so after a gap the decoder only recovers from a
 // fresh encoder and a new AU sequence.
 void feeding_reset() {
+    previous_tick = previous_packet = 0;
+    tx.reset();
+    count_boundary();
+    if (hidl_session) ++window.reset;
     source.reset();
     packets.reset();
     port::spatial().reset();
@@ -100,8 +257,9 @@ void feeding_reset() {
 }
 
 void feeding_flush() {
-    source.reset();
-    packets.discard();
+    // The stack may call this outside the timer worker. Drain on that worker
+    // before reading more PCM; a stop with no next tick resets everything.
+    tx.flush();
 }
 
 uint64_t interval_ms() { return 10; }
@@ -109,8 +267,31 @@ int effective_frame_size() { return static_cast<int>(packets.capacity()); }
 
 void send_frames(uint64_t timestamp_us) {
     if (!encoder.is_open() || !read_pcm || faulted) return;
-    const Result result = source.tick(timestamp_us, read_pcm, spatialize, encode_frame, nullptr,
-                                      &packets);
+    const auto start = hidl_session ? now_us() : 0;
+    if (tx.take_flush()) {
+        previous_tick = previous_packet = 0;
+        count_boundary();
+        if (hidl_session) {
+            ++window.flush;
+            port::spatial().reset();
+        }
+        source.reset();
+        packets.discard();
+    }
+    const auto frames_before = window.frames;
+    if (hidl_session && !window.worker) window.worker = gettid();
+    const Result result = source.tick(timestamp_us, hidl_session ? measure_read : read_pcm, nullptr, encode_frame, nullptr,
+                                      &packets, spatialize, observe_suspend ? &tx : nullptr);
+    if (hidl_session) {
+        if (result == Result::kSuspended) previous_tick = previous_packet = 0;
+        else window.timing.tick(start, previous_tick);
+        window.timing.finish(now_us(), start, window.frames - frames_before);
+        window.idle += result == Result::kIdle;
+        window.need += result == Result::kNeedPcm;
+        window.blocked += result == Result::kSuspended;
+        window.deferred += result == Result::kDeferred;
+        if (++window.ticks == 500) report_window();
+    }
     if (result == Result::kReadError || result == Result::kEncodeError) {
         faulted = true;
         info("aeld_fault", static_cast<int>(result), static_cast<int>(encoder.last_error()));
@@ -120,7 +301,12 @@ void send_frames(uint64_t timestamp_us) {
     }
 }
 
-void set_transmit_queue_length(size_t) {}
+// Like send_frames, the stack calls this on the encoder worker.
+void set_transmit_queue_length(size_t length) {
+    if (!hidl_session) return;
+    if (length > window.queue_peak) window.queue_peak = length;
+    ++window.samples;
+}
 
 const EncoderInterface kEncoder{
     init, cleanup, feeding_reset, feeding_flush, interval_ms, effective_frame_size,
@@ -134,6 +320,7 @@ bool bind(const port::StackApi& stack) {
     }
     allocate = stack.allocate;
     encoder.bind(fdk_api);
+    bind_tx_observer(stack);
     return true;
 }
 

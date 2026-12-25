@@ -211,13 +211,21 @@ class LidSession(
     private var notified = false
     private var lastPopup = Long.MIN_VALUE / 2
     /** Returns whether this sample is newer and fresh enough to update device state. */
-    fun observe(value: Boolean, capturedAt: Long, now: Long): Boolean {
+    fun observe(value: Boolean, capturedAt: Long, now: Long): Boolean =
+        observe(value, capturedAt, now, false)
+
+    fun observe(value: Boolean, capturedAt: Long, now: Long, creditDelivery: Boolean): Boolean {
         if (capturedAt <= lastObserved || now - capturedAt !in 0..maxAgeMs) return false
         lastObserved = capturedAt
         if (open != value) {
+            // Only an observed close -> open can use scan delivery time. Never shorten
+            // the settle for first samples, stale batches, or unverified clock domains.
+            val age = now - capturedAt
+            val credit = if (creditDelivery && open == false && value && age in 0..settleMs)
+                minOf(age, settleMs / 2) else 0L
             open = value
             notified = value && now - lastPopup < cooldownMs
-            candidateSince = if (value && !notified) now else null
+            candidateSince = if (value && !notified) now - credit else null
         }
         return true
     }

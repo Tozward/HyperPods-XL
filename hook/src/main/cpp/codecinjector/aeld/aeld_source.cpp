@@ -1,6 +1,7 @@
 #include "aeld_source.h"
 
 #include <string.h>
+#include <algorithm>
 
 namespace aeld {
 
@@ -8,7 +9,7 @@ size_t Source::due(uint64_t now_us) {
     if (!started_) {
         started_ = true;
         last_us_ = now_us;
-        carry_us_ = 0;
+        carry_us_ = phase_;
         return 1;
     }
     if (now_us <= last_us_) {
@@ -18,7 +19,10 @@ size_t Source::due(uint64_t now_us) {
     const uint64_t elapsed = now_us - last_us_;
     last_us_ = now_us;
     if (elapsed > kMaxElapsedMicros) {
-        carry_us_ = 0;
+        held_ = false;
+        debt_ = 0;
+        buffered_ = 0;
+        carry_us_ = phase_;
         return 1;
     }
     const uint64_t total = carry_us_ + elapsed;
@@ -28,29 +32,65 @@ size_t Source::due(uint64_t now_us) {
 }
 
 Result Source::tick(uint64_t now_us, Read read, Process process, EncodeFrame encode, void* context,
-                    Packetizer* packets) {
+                    Packetizer* packets, ResumeProcess render, const TxBoundary* tx) {
     Result result = Result::kIdle;
-    for (size_t n = due(now_us); n > 0; --n) {
-        const uint32_t remaining = static_cast<uint32_t>(kPcmBytesPerFrame - buffered_);
-        const uint32_t count = read(pcm_ + buffered_, remaining);
-        if (count > remaining) return Result::kReadError;
-        buffered_ += count;
-        if (buffered_ != kPcmBytesPerFrame) return Result::kNeedPcm;
-        buffered_ = 0;
-        int16_t samples[kSamplesPerFrame * 2];
-        memcpy(samples, pcm_, sizeof(samples));
-        if (process) process(samples, kSamplesPerFrame);
-        uint8_t au[kAuSizeMax + 1];
-        const int size = encode(context, samples, au, sizeof(au));
-        if (size < 0 || static_cast<size_t>(size) > kAuSizeMax) return Result::kEncodeError;
-        if (size == 0) continue;
-        if (!packets->add(au, static_cast<size_t>(size))) return Result::kSendError;
+    auto suspended = [&] {
+        // Do not accrue a catch-up burst during a pause. Only feeding_reset
+        // or feeding_flush discards a partially filled block or pending AU.
+        started_ = false;
+        debt_ = 0;
+        return Result::kSuspended;
+    };
+    if (tx && tx->blocked()) return suspended();
+    const size_t elapsed = due(now_us);
+    const size_t count = std::min(kMaxFramesPerTick, elapsed + debt_);
+    debt_ = 0;
+    for (size_t n = count; n > 0; --n) {
+        if (tx && tx->blocked()) return suspended();
+        if (!held_ && !pending_au_ && buffered_ != kPcmBytesPerFrame) {
+            const uint32_t remaining = static_cast<uint32_t>(kPcmBytesPerFrame - buffered_);
+            const uint32_t bytes = read(pcm_ + buffered_, remaining);
+            if (bytes > remaining) return Result::kReadError;
+            buffered_ += bytes;
+            if (tx && tx->blocked()) return suspended();
+            if (buffered_ != kPcmBytesPerFrame) {
+                // Retain other frames owed during recovery, never accumulate
+                // an extra tick for repeated starvation of this same frame.
+                if (phase_) debt_ = n - 1;
+                return Result::kNeedPcm;
+            }
+        }
+        if (!pending_au_) {
+            buffered_ = 0;
+            int16_t samples[kSamplesPerFrame * 2];
+            memcpy(samples, pcm_, sizeof(samples));
+            if (render && !render(samples, kSamplesPerFrame, held_)) {
+                held_ = true;
+                debt_ = n;
+                return (tx && tx->blocked()) ? suspended() : Result::kDeferred;
+            }
+            held_ = false;
+            if (!render && process) process(samples, kSamplesPerFrame);
+            const int size = encode(context, samples, au_, sizeof(au_));
+            if (size < 0 || static_cast<size_t>(size) > kAuSizeMax) return Result::kEncodeError;
+            if (size == 0) continue;
+            pending_au_ = static_cast<size_t>(size);
+        }
+        if (tx && tx->blocked()) return suspended();
+        const size_t size = pending_au_;
+        pending_au_ = 0;
+        const auto refused = packets->refusals();
+        if (!packets->add(au_, size)) return Result::kSendError;
+        if (tx && refused != packets->refusals()) return Result::kRefused;
         result = Result::kSent;
     }
     return result;
 }
 
 void Source::reset() {
+    pending_au_ = 0;
+    held_ = false;
+    debt_ = 0;
     buffered_ = 0;
     last_us_ = 0;
     carry_us_ = 0;

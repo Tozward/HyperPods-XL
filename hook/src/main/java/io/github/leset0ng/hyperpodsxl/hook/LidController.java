@@ -73,7 +73,8 @@ final class LidController {
     /** Returns whether the sample was new enough to update the readings. */
     boolean observe(boolean lidOpen, long capturedAt, String source) {
         long now = SystemClock.elapsedRealtime();
-        if (!lid.observe(lidOpen, capturedAt, now)) return false;
+        boolean creditDelivery = "shennong".equals(android.os.Build.DEVICE);
+        if (!lid.observe(lidOpen, capturedAt, now, creditDelivery)) return false;
         Boolean previous = open;
         boolean changed = previous == null || previous != lidOpen;
         boolean baseline = previous == null && now - screenOnAt < BASELINE_MS;
@@ -91,6 +92,8 @@ final class LidController {
         if (lidOpen && changed) {
             main.removeCallbacksAndMessages(closeToken);
             pendingBaseline = baseline;
+            if (creditDelivery && settle != null) DiagnosticLog.i("HyperPods-XL",
+                "Lid timing deliveryMs=" + (now - capturedAt) + " settleMs=" + settle + " baseline=" + baseline);
         }
         if (settle != null) main.postDelayed(confirm, settle);
         return true;

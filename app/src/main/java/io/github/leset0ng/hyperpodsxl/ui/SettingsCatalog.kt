@@ -124,7 +124,7 @@ internal object SettingsCatalog {
     val accessibilityControlGroups = listOf(pressSpeed, pressDuration, noiseControls, chimeVolume, adaptiveAudio, sensors)
     val audioSectionOrder = listOf(
         personalizedVolume.key, conversationAwareness.key, loudSoundReduction.key,
-        "equalizer", "earDetection", "spatial", microphone.key, sleepPause.key, "systemAudio",
+        "en352", "xiaomiVolume", "equalizer", "earDetection", "spatial", microphone.key, sleepPause.key, "systemAudio",
     )
     val gestureSectionOrder = listOf("callControls") + gestureControlGroups.map(SettingsControlGroup::key) + "connection"
     val accessibilitySectionOrder = accessibilityControlGroups.map(SettingsControlGroup::key) + "connection"
@@ -133,7 +133,8 @@ internal object SettingsCatalog {
 
     // Loud Sound Reduction requires a live probe even while other controls retain their last values.
     fun controlsDuringReadback(state: PodsState, confirmed: Map<Int, List<Int>>): Map<Int, List<Int>> =
-        (confirmed - ControlCommands.LOUD_SOUND_REDUCTION) + state.controls
+        (confirmed - ControlCommands.LOUD_SOUND_REDUCTION - ControlCommands.PPE -
+            io.github.leset0ng.hyperpodsxl.hook.HearingProtection.LIMIT) + state.controls
 
     fun loudSoundReductionAvailable(state: PodsState): Boolean {
         val id = ControlCommands.LOUD_SOUND_REDUCTION

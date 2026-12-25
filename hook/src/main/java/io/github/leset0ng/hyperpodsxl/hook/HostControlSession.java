@@ -666,6 +666,16 @@ final class HostControlSession {
         if (decision != ControlCommands.Send.SEND) return;
 
         int id = command.getId();
+        if (id == HearingProtection.TOGGLE) {
+            boolean valid;
+            synchronized (stateLock) {
+                valid = HearingProtection.canSend(controls, model, connected, command.getValues());
+            }
+            if (!valid) {
+                commands.complete(command);
+                return;
+            }
+        }
         try {
             byte[] packet = id == ControlCommands.EQUALIZER
                 ? Aacp.INSTANCE.equalizer(command.getValues())
@@ -679,6 +689,9 @@ final class HostControlSession {
 
             ioHandler.postDelayed(() -> {
                 if (closed || !commands.isCurrent(command)) return;
+                // Never resend a protection change or restart a music session.
+                // Only an actual matching report can confirm it.
+                if (id == HearingProtection.TOGGLE) return;
                 if (nativeAttached) {
                     if (id == ControlCommands.CONVERSATION) {
                         // Avoid restarting AirCore's native AACP session for conversation awareness;
@@ -1036,6 +1049,7 @@ final class HostControlSession {
         boolean wasReadback = commands.opened();
         synchronized (stateLock) {
             resetLoudSoundLocked();
+            HearingProtection.clearReports(controls);
             connected = true;
             if (spatialClient != null) {
                 volume = new HostAdaptiveVolume(this, address, ioHandler, context.getSystemService(AudioManager.class), spatialClient);
@@ -1056,6 +1070,7 @@ final class HostControlSession {
                 volume = null;
                 connected = false;
                 resetLoudSoundLocked();
+                HearingProtection.clearReports(controls);
                 boolean keepRefresh = preserve && refreshUntil > SystemClock.elapsedRealtime();
                 if (!keepRefresh) {
                     controls.clear();

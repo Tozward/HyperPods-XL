@@ -180,7 +180,8 @@ final class SpatialHost extends Binder {
             BluetoothAudioNative.setVendorSpoofEnabled(
                 prefs.getBoolean(BluetoothAudioWire.VENDOR_SPOOF_PREFERENCE, false));
         }
-        if (key == null || "address".equals(key) || "enabled".equals(key)) main.post(this::refresh);
+        if (key == null || "address".equals(key) || "enabled".equals(key) ||
+                XiaomiCe.changed(key)) main.post(this::refresh);
     };
     private final AudioManager.OnModeChangedListener modeListener = ignored -> onAudioModeChanged();
     private final AudioDeviceCallback devices = new AudioDeviceCallback() {
@@ -314,8 +315,8 @@ final class SpatialHost extends Binder {
         String target = config.getBoolean("enabled", false) ? config.getString("address", "") : "";
         if (!BluetoothAdapter.checkBluetoothAddress(target)) target = "";
         if (!address.equals(target)) {
-            BluetoothAudioNative.setEnabled(false);
-            BluetoothAudioNative.setSystemSpatializer(false);
+            DailySpatial.setEnabled(false);
+            DailySpatial.setSystemSpatializer(false);
             stopTracking();
             audioGateMode.set(SpatialWire.GATE_ALLOW);
             cancelAvrcpVolumeSync();
@@ -325,11 +326,12 @@ final class SpatialHost extends Binder {
             attempted = "";
             legacyPreferenceChecked = false;
             fixed = preferences.getBoolean(BluetoothAudioWire.FIXED_PREFERENCE + ":" + address, false);
-            BluetoothAudioNative.setTarget(address.isEmpty() ? 0 : Long.parseLong(address.replace(":", ""), 16));
+            DailySpatial.setTarget(address.isEmpty() ? 0 : Long.parseLong(address.replace(":", ""), 16));
         }
+        XiaomiCe.refresh(config, address, avrcpReady);
         systemSpatializerCapable = !address.isEmpty() && SpatialOutputPreference.canBeSpatialized(address);
         systemSpatializerActive = isSystemSpatializerActive();
-        BluetoothAudioNative.setSystemSpatializer(systemSpatializerCapable && systemSpatializerActive);
+        DailySpatial.setSystemSpatializer(systemSpatializerCapable && systemSpatializerActive);
         route = false;
         codec = false;
         available = false;
@@ -345,13 +347,13 @@ final class SpatialHost extends Binder {
             if (status == null) return;
             codec = BluetoothAudioCodecTypes.isAacEld(status.getCodecConfig());
             if (!codec) {
-                BluetoothAudioNative.setEnabled(false);
+                DailySpatial.setEnabled(false);
                 if (route && !attempted.equals(address) && BluetoothAudioNative.installed()) {
                     selectEld(active, status);
                 }
                 return;
             }
-            int result = BluetoothAudioNative.status();
+            int result = DailySpatial.status();
             available = (result & BluetoothAudioNative.ENCODER_READY) != 0 &&
                 (result & BluetoothAudioNative.DOLBY_READY) != 0 && route && clearLegacyPreference();
         } catch (ReflectiveOperationException | RuntimeException error) {
@@ -359,9 +361,9 @@ final class SpatialHost extends Binder {
         } finally {
             if (!available || !fixed) {
                 if (client != null) stopTracking();
-                BluetoothAudioNative.setEnabled(false);
+                DailySpatial.setEnabled(false);
             } else {
-                BluetoothAudioNative.setEnabled(true);
+                DailySpatial.setEnabled(true);
             }
             if (!address.equals(previousAddress) || route != previousRoute || codec != previousCodec ||
                     available != previousAvailable || fixed != previousFixed ||
@@ -389,6 +391,12 @@ final class SpatialHost extends Binder {
 
     /** Migrates the per-device preference once and suppresses duplicate system rendering. */
     private boolean clearLegacyPreference() throws ReflectiveOperationException {
+        if (systemSpatializerCapable && DailySpatial.supportsRoute()) {
+            fixed = DailySpatial.attach(audio, system, preferences, address, fixed, !legacyPreferenceChecked,
+                playbackCallback == null || playbackActive);
+            legacyPreferenceChecked = true;
+            return true;
+        }
         if (legacyPreferenceChecked) return true;
         Object device = legacy.a2dpDevice(address);
         boolean systemEnabled = legacy.isEnabled(system, device);
@@ -438,7 +446,7 @@ final class SpatialHost extends Binder {
         boolean nextActive = isSystemSpatializerActive();
         if (nextActive == systemSpatializerActive) return;
         systemSpatializerActive = nextActive;
-        BluetoothAudioNative.setSystemSpatializer(systemSpatializerCapable && systemSpatializerActive);
+        DailySpatial.setSystemSpatializer(systemSpatializerCapable && systemSpatializerActive);
         DiagnosticLog.i(TAG, "System Spatializer active=" + systemSpatializerActive +
             " capable=" + systemSpatializerCapable);
         scheduleChangeNotice();
@@ -450,11 +458,12 @@ final class SpatialHost extends Binder {
     }
 
     private boolean setFixed(boolean enabled) {
+        if (systemSpatializerCapable && DailySpatial.supportsRoute() && !DailySpatial.select(address, enabled)) return false;
         preferences.edit().putBoolean(BluetoothAudioWire.FIXED_PREFERENCE + ":" + address, enabled).apply();
         boolean changed = fixed != enabled;
         fixed = enabled;
         stopTracking();
-        BluetoothAudioNative.setEnabled(enabled && available);
+        DailySpatial.setEnabled(enabled && available);
         if (changed) scheduleChangeNotice();
         return true;
     }
@@ -482,6 +491,7 @@ final class SpatialHost extends Binder {
         boolean nextActive = nextScore >= BluetoothAudioWire.SCORE_HIJACK_MIN;
         if (nextScore == playbackScore && nextActive == playbackActive) return;
         playbackScore = nextScore;
+        if (playbackCallback != null && playbackActive != nextActive) DailySpatial.playback(nextActive);
         playbackActive = nextActive;
         announcePlaybackChange(nextActive, nextScore);
     }
@@ -532,7 +542,7 @@ final class SpatialHost extends Binder {
         client = null;
         death = null;
         main.removeCallbacks(watchdog);
-        BluetoothAudioNative.resetPose();
+        DailySpatial.resetPose();
     }
 
     /** Fast pose path; identical validation to {@link #pose(Bundle)}. */
@@ -545,7 +555,7 @@ final class SpatialHost extends Binder {
             if (age < 0 || age > 250 || next <= sequence) return false;
             if (!Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(z)) return false;
             if (x * x + y * y + z * z > 10.0) return false;
-            BluetoothAudioNative.setPose(x, y, z, captured);
+            DailySpatial.setPose(x, y, z, captured);
             sequence = next;
             lastPose = SystemClock.elapsedRealtime();
             return true;
@@ -565,7 +575,7 @@ final class SpatialHost extends Binder {
             norm += angle * angle;
         }
         if (norm > 10.0) return false;
-        BluetoothAudioNative.setPose(vector[0], vector[1], vector[2], captured);
+        DailySpatial.setPose(vector[0], vector[1], vector[2], captured);
         sequence = next;
         lastPose = SystemClock.elapsedRealtime();
         return true;
@@ -619,7 +629,7 @@ final class SpatialHost extends Binder {
             return status(true, 0);
         }
         if (operation != SpatialWire.QUERY) return status(false, R.string.hook_unknown_bridge_command);
-        int nativeStatus = BluetoothAudioNative.status();
+        int nativeStatus = DailySpatial.status();
         Bundle response = status(true, available ? 0 : unavailableStatus());
         response.putBoolean("route", route);
         response.putBoolean("available", available);
@@ -733,6 +743,7 @@ final class SpatialHost extends Binder {
         if (service != null) avrcpService = service;
         if (device == null || address.isEmpty() || !address.equalsIgnoreCase(device.getAddress())) return;
         avrcpReady = true;
+        XiaomiCe.refresh(config, address, true);
         boolean playing = profile instanceof BluetoothA2dp a2dp && a2dp.isA2dpPlaying(device);
         pendingVolumeSync = !playing;
         scheduleAvrcpVolumeSync(device, AVRCP_SYNC_DELAY_MS);
@@ -969,7 +980,7 @@ final class SpatialHost extends Binder {
         } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {}
         try {
             Class<?> adapterClass = Class.forName("com.android.bluetooth.btservice.AdapterService", false, loader);
-            Object adapterService = findMethod(adapterClass, "getAdapterService").invoke(null);
+            Object adapterService = AdapterLookup.get(adapterClass);
             if (adapterService != null) {
                 return unwrapOptional(findMethod(adapterService.getClass(), "getAvrcpTargetService").invoke(adapterService));
             }
@@ -1088,7 +1099,7 @@ final class SpatialHost extends Binder {
         } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {}
         try {
             Class<?> adapterClass = Class.forName("com.android.bluetooth.btservice.AdapterService", false, loader);
-            Object adapterService = findMethod(adapterClass, "getAdapterService").invoke(null);
+            Object adapterService = AdapterLookup.get(adapterClass);
             if (adapterService != null) {
                 return unwrapOptional(findMethod(adapterService.getClass(), getter).invoke(adapterService));
             }
@@ -1132,9 +1143,9 @@ final class SpatialHost extends Binder {
         avrcpReady = false;
         pendingVolumeSync = false;
         avrcpService = null;
-        BluetoothAudioNative.setEnabled(false);
-        BluetoothAudioNative.setSystemSpatializer(false);
-        BluetoothAudioNative.setTarget(0);
+        DailySpatial.setEnabled(false);
+        DailySpatial.setSystemSpatializer(false);
+        DailySpatial.closeTarget(0);
         stopTracking();
         config.unregisterOnSharedPreferenceChangeListener(configListener);
         try { context.unregisterReceiver(bridge); } catch (IllegalArgumentException ignored) {}

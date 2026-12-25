@@ -371,36 +371,132 @@ object MotionCodec {
 
 /** Learns three sensor axes from deliberate right / up / right-tilt head movements. */
 class MotionCalibration {
-    private var origin:Quaternion?=null
-    private var peak=listOf(0.0,0.0,0.0)
-    private val axes=mutableListOf<List<Double>>()
-    val progress get()=axes.size
-    fun begin(q:Quaternion){origin=q.normalized();peak=listOf(0.0,0.0,0.0)}
-    fun sample(q:Quaternion){
-        val start=origin?:return
-        val v=(start.inverse()*q).rotationVector()
-        if(norm(v)>norm(peak)&&norm(v)<1.4)peak=v
+    private var origin: Quaternion? = null
+    private val axes = mutableListOf<List<Double>>()
+    private val directions = DoubleArray(3 * 256)
+    private val reservoir = java.util.Random(0L)
+    private var frames = 0
+    private var eligible = 0
+    val progress get() = axes.size
+
+    fun begin(q: Quaternion) {
+        origin = q.normalized()
+        frames = 0
+        eligible = 0
+        reservoir.setSeed(0L)
     }
-    fun finish():Boolean {
-        origin=null
-        val n=norm(peak)
-        if(n !in 0.18..1.4||axes.size>=3)return false
-        val axis=peak.map{it/n}
-        if(axes.any{abs(dot(it,axis))>0.35})return false
-        axes+=axis
+
+    fun sample(q: Quaternion) {
+        val start = origin ?: return
+        frames++
+        val v = (start.inverse() * q).rotationVector()
+        val angle = norm(v)
+        if (angle < 0.18 || angle >= 1.4) return
+        // Each eligible direction gets one vote. Keep a bounded, reproducible
+        // sample of a long gesture without favouring its beginning or end.
+        val capacity = directions.size / 3
+        eligible++
+        val slot = if (eligible <= capacity) eligible - 1 else reservoir.nextInt(eligible)
+        if (slot >= capacity) return
+        for (k in 0..2) directions[3 * slot + k] = v[k] / angle
+    }
+
+    private fun fitAxis(): List<Double>? {
+        val count = min(eligible, directions.size / 3)
+        // Legacy callers may supply just one pose. A normal capture must contain
+        // sustained motion, not a single spike among neutral samples.
+        if (count == 0 || (frames >= 6 && count < 4)) return null
+        if (axes.size == 2) {
+            // Yaw and pitch already define the remaining axis up to sign.
+            // A natural side tilt can include nodding. Count signed projections
+            // on that normal instead of fitting a third independent axis.
+            val n = cross(axes[0], axes[1])
+            val length = norm(n)
+            if (length < 1e-8) return null
+            var positive = 0
+            var negative = 0
+            for (i in 0 until count) {
+                val d = (n[0]*directions[3*i] + n[1]*directions[3*i+1] +
+                    n[2]*directions[3*i+2]) / length
+                if (d >= 0.7071067811865476) positive++
+                if (d <= -0.7071067811865476) negative++
+            }
+            // Require a clear majority, with very little reversal.
+            if (max(positive,negative)*3 < count*2 || min(positive,negative)*10 > count) return null
+            val scale = (if (positive > negative) 1.0 else -1.0) / length
+            return listOf(n[0]*scale, n[1]*scale, n[2]*scale)
+        }
+        var x = 0.0
+        var y = 0.0
+        var z = 0.0
+        // Start with the signed mean. Reweight by inverse chord distance with
+        // a 3-degree noise floor. Opposite directions must not cancel silently.
+        for (pass in 0..4) {
+            var sx = 0.0
+            var sy = 0.0
+            var sz = 0.0
+            for (i in 0 until count) {
+                val a = directions[3 * i]
+                val b = directions[3 * i + 1]
+                val c = directions[3 * i + 2]
+                val agreement = x*a + y*b + z*c
+                val weight = if (pass == 0) 1.0 else 1.0 / sqrt(max(0.00274, 2.0 - 2.0*agreement))
+                sx += weight * a
+                sy += weight * b
+                sz += weight * c
+            }
+            val length = sqrt(sx*sx + sy*sy + sz*sz)
+            if (length < 1e-8) return null
+            x = sx/length
+            y = sy/length
+            z = sz/length
+        }
+        // At least three quarters must agree within 12 degrees. Reject a
+        // broad or split cluster even if it happens to have a symmetric mean.
+        var inliers = 0
+        var agreementSum = 0.0
+        for (i in 0 until count) {
+            val agreement = x*directions[3*i] + y*directions[3*i+1] + z*directions[3*i+2]
+            if (agreement >= 0.9781476007338057) { // cos(12 degrees)
+                inliers++
+                agreementSum += agreement
+            }
+        }
+        if (4*inliers < 3*count || agreementSum < inliers*0.992546151641322) return null // cos(7 degrees)
+        return listOf(x, y, z)
+    }
+
+    fun finish(): Boolean {
+        if (origin == null || axes.size >= 3) return false
+        origin = null
+        val axis = fitAxis() ?: return false
+        // For the two axes defining the front, reject >15 degrees of conflict
+        // before any preference is written. Tilt only resolves handedness.
+        if (axes.size == 1 && abs(dot(axes[0], axis)) > 0.25881904510252074) return false
+        axes += axis
         return true
     }
-    fun matrix():List<Double>? {
-        if(axes.size!=3)return null
-        // Columns of B are measured yaw-right, pitch-up, roll-right axes.
-        val a=axes[0];val b=axes[1];val c=axes[2]
-        val det=dot(a,cross(b,c))
-        if(abs(det)<0.8)return null
-        // Orthonormalize measurement noise; a frame change must not amplify angles.
-        val bp=b.mapIndexed{i,x->x-dot(a,b)*a[i]}.let{v->v.map{it/norm(v)}}
-        val cp=c.mapIndexed{i,x->x-dot(a,c)*a[i]-dot(bp,c)*bp[i]}.let{v->v.map{it/norm(v)}}
+
+    fun matrix(): List<Double>? {
+        if (axes.size != 3) return null
+        // Polar factor of the two unit axes. The normalized sum and difference
+        // are perpendicular. Split the correction equally, regardless of order.
+        val pair = dot(axes[0], axes[1])
+        if (abs(pair) >= 1.0) return null
+        val add = 0.5 / sqrt(1.0 + pair)
+        val sub = 0.5 / sqrt(1.0 - pair)
+        val yaw = axes[0].mapIndexed { i, a ->
+            val b = axes[1][i]
+            (a + b)*add + (a - b)*sub
+        }
+        val pitch = axes[0].mapIndexed { i, a ->
+            val b = axes[1][i]
+            (a + b)*add - (a - b)*sub
+        }
+        val normal = cross(yaw, pitch)
+        val sign = if (dot(normal, axes[2]) < 0.0) -1.0 else 1.0
         // HID reference -> head: pitch-up=-X, roll-right=-Y, yaw-right=+Z.
-        return bp.map{-it}+cp.map{-it}+a
+        return pitch.map { -it } + normal.map { -sign*it } + yaw
     }
     companion object {
         // Factory q_bf head-to-headset quaternions extracted from macOS CoreMotion

@@ -52,7 +52,8 @@ public final class HubWire {
         SET_CONTROL = 14, SET_EQUALIZER = 15, SET_CALL_CONTROL = 16, RECONNECT = 17,
         SMART_ROUTING_TAKEOVER = 18, STEALTH_WAKE = 19, PREVIEW_SMART_ROUTING_ISLAND = 20,
         SPATIAL_SELECT_MODE = 21, SPATIAL_CALIBRATION_CMD = 22, SPATIAL_REFRESH = 23,
-        SYNC_CONFIG = 24, UNBIND_DEVICE = 25;
+        SYNC_CONFIG = 24, UNBIND_DEVICE = 25,
+        GET_MOTION_DIAGNOSTICS = 26; // Optional app-only v1 payload. Old hosts return FAILED.
     /** Only an explicit DIRECT reply permits a direct L2CAP socket. */
     public static final int AACP_WAIT = 0, AACP_DIRECT = 1;
     public static final String EXTRA_ON_DEMAND = "onDemand";

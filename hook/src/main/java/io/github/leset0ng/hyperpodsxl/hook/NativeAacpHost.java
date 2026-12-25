@@ -121,7 +121,9 @@ final class NativeAacpHost {
         Method dispatch = transport.getDeclaredMethod("f", BluetoothDevice.class, byte[].class);
         Class<?> info = Class.forName("c2.e", false, loader);
         Method socketFor = info.getDeclaredMethod("h");
-        Method received = findReceivedMethod(info);
+        if (socketFor.getReturnType() != BluetoothSocket.class || java.lang.reflect.Modifier.isStatic(socketFor.getModifiers()))
+            throw new NoSuchMethodException("AirCore socket getter changed");
+        Method received = AirCoreMethods.unique(info, void.class, BluetoothDevice.class, byte[].class);
         module.hook(onDeviceDisconnected).intercept(chain -> {
             BluetoothDevice device = (BluetoothDevice) chain.getArg(0);
             if (shouldKeepStandbyL2cap(device)) {
@@ -156,15 +158,6 @@ final class NativeAacpHost {
             }
             return chain.proceed();
         });
-    }
-
-    private static Method findReceivedMethod(Class<?> info) throws NoSuchMethodException {
-        for (String name : new String[] { "s", "r" }) {
-            try {
-                return info.getDeclaredMethod(name, BluetoothDevice.class, byte[].class);
-            } catch (NoSuchMethodException ignored) {}
-        }
-        throw new NoSuchMethodException(info.getName() + ".s/r [BluetoothDevice, byte[]]");
     }
 
     synchronized void bind(String target) {

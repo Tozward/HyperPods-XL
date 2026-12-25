@@ -10,18 +10,19 @@ import android.os.SystemClock;
 import io.github.leset0ng.hyperpodsxl.protocol.Aacp;
 import io.github.leset0ng.hyperpodsxl.protocol.AdaptiveHeadTracker;
 import io.github.leset0ng.hyperpodsxl.protocol.Event;
+import io.github.leset0ng.hyperpodsxl.protocol.IoSerial;
 import io.github.leset0ng.hyperpodsxl.protocol.MotionCalibration;
 import io.github.leset0ng.hyperpodsxl.protocol.MotionCodec;
 import io.github.leset0ng.hyperpodsxl.protocol.Quaternion;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -55,8 +56,15 @@ final class HostSpatialTracker {
         void onHostMessage(int code, String arg);
     }
 
-    private record PoseSample(long captured, long generation, float x, float y, float z) {}
-
+    private volatile SpatialMemory memoryInstance;
+    private synchronized SpatialMemory memory() {
+        if (memoryInstance==null) {
+            memoryInstance=new SpatialMemory(this,context,handler,audio,hostStorage);
+            handler.post(memoryInstance);
+        }
+        return memoryInstance;
+    }
+    private volatile boolean automaticSetup;
     private final Context context;
     private final SharedPreferences hostStorage;
     private final AudioManager audio;
@@ -68,15 +76,15 @@ final class HostSpatialTracker {
     private final Handler poseHandler;
 
     private final Object motionLock = new Object();
+    private final MotionDiagnostics motionDiagnostics = new MotionDiagnostics();
     private final Map<Integer, MotionCodec.SensorService> services = new ConcurrentHashMap<>();
-    private final AtomicReference<PoseSample> pendingPose = new AtomicReference<>();
+    private final LatestPose pendingPose = new LatestPose();
     private final AtomicLong poseSequence = new AtomicLong();
-    private final java.util.concurrent.atomic.AtomicBoolean poseScheduled =
-        new java.util.concurrent.atomic.AtomicBoolean();
+    private final Runnable deliverPose = this::sendLatestPose;
     // Reusable per-packet scratch, only touched while holding motionLock.
     private final List<MotionCodec.SensorService> discoveredServices = new ArrayList<>(2);
     private final double[] poseVector = new double[3];
-    private final float[] poseArray = new float[3];
+    private final LatestPose.Snapshot sample = new LatestPose.Snapshot();
 
     private volatile boolean closed;
     private volatile boolean active;
@@ -101,6 +109,7 @@ final class HostSpatialTracker {
     private MotionCalibration calibration = new MotionCalibration();
     private volatile List<Double> matrix = MotionCalibration.Companion.defaultMatrix("");
     private volatile boolean customCalibrated;
+    private volatile boolean autoProfile;
     private volatile int activeSide;
     private final AdaptiveHeadTracker headTracker = new AdaptiveHeadTracker();
     private volatile Quaternion latest;
@@ -108,10 +117,14 @@ final class HostSpatialTracker {
     private volatile long motionStartedAt;
     private volatile long session;
     private volatile long operation;
+    private final MotionResume resume = new MotionResume();
     private int requestSequence;
-    private volatile int profileService = -1;
+    private final Object subscriptionLock = new Object();
+    private volatile MotionResume.Attempt subscription;
     private volatile int poses;
     private final Object motionSignal = new Object();
+    private final MotionOwner motionOwner = new MotionOwner();
+    private volatile long motionAckError;
     private boolean ownershipTouched;
     private Integer ownershipBefore;
     private boolean resumeTrackingAfterReadback;
@@ -178,11 +191,22 @@ final class HostSpatialTracker {
     int spatialMode() { return spatialMode; }
     boolean spatialAvailable() { return spatialAvailable; }
     boolean spatialPending() { return modeChanging || trackingRequested || stopping || calibrationMode; }
-    boolean spatialCalibrated() { return customCalibrated; }
+    boolean spatialCalibrated() { return customCalibrated || autoProfile; }
     boolean vendorSpoofInstalled() { return vendorSpoofInstalled; }
     String localBluetoothMac() { return spatialLocalMac; }
     int statusCode() { return statusCode; }
     boolean isTrackingActive() { return forwarding; }
+
+    boolean motionSnapshot(Bundle response) {
+        MotionDiagnostics.Sample sample;
+        synchronized (motionLock) {
+            if (closed) return false;
+            sample = motionDiagnostics.read(SystemClock.elapsedRealtime(), active, forwarding,
+                trackingRequested, calibrationMode, stopping, poseVector);
+        }
+        sample.write(response);
+        return true;
+    }
     boolean isCollecting() { return collecting; }
     boolean isCalibrationPreparing() { return calibrationPreparing; }
     private volatile int cachedCalibrationProgress;
@@ -196,9 +220,28 @@ final class HostSpatialTracker {
         handler.post(this::refreshInternal);
     }
 
+    void onMotionRoute(Event event) {
+        if (event == null || closed) return;
+        motionOwner.observe(event, SystemClock.elapsedRealtime());
+        memory().signal();
+        if (motionOwner.blocked(spatialLocalMac)) {
+            resume.clear();
+            synchronized (motionSignal) { motionSignal.notifyAll(); }
+        }
+    }
+
     void onConnectionChanged(boolean connected, boolean forReadback) {
+        invalidateFactory();
+        motionOwner.clear();
+        resume.clear();
         if (closed) return;
         handler.post(() -> {
+            if (!connected) {
+                memory().connection();
+                cancelWarm("control disconnected");
+            } else memory().link(forReadback);
+            // A queued switch to fixed may have saved a service since the callback.
+            resume.clear();
             if (!connected) {
                 resumeTrackingAfterReadback = forReadback && (resumeTrackingAfterReadback || trackingRequested || forwarding);
                 if (!forReadback) ownershipTouched = false;
@@ -217,7 +260,11 @@ final class HostSpatialTracker {
     void onWearing(Event.Wearing event) {
         if (closed || event == null) return;
         handler.post(() -> {
+            memory().wearing(event.getInEarCount()>0);
             if (event.getInEarCount() == 0) {
+                if (warm!=null && !warm.worn) return;
+                cancelWarm("removed");
+                resume.clear();
                 resumeTrackingAfterReadback = false;
                 if (active || forwarding || trackingRequested || calibrationMode) {
                     stopMotion("Earbuds removed");
@@ -229,35 +276,130 @@ final class HostSpatialTracker {
         });
     }
 
-    void selectMode(int mode) {
-        if (closed) return;
-        handler.post(() -> {
-            resumeTrackingAfterReadback = false;
-            if (modeChanging || stopping || calibrationMode) return;
-            if (mode == SpatialWire.MODE_HEAD_TRACKING) {
-                startTracking();
-                return;
-            }
-            if (mode != SpatialWire.MODE_OFF && mode != SpatialWire.MODE_FIXED) return;
-            boolean canStop = mode == SpatialWire.MODE_OFF && (active || trackingRequested || forwarding);
-            if (!audioRoute && !canStop) return;
-            if (active || trackingRequested || forwarding) {
-                stopMotion("Switching spatial mode");
-            }
-            modeChanging = true;
-            notifyChanged();
-            try {
-                boolean enabled = mode == SpatialWire.MODE_FIXED;
-                String addr = bridge.boundAddress();
-                if (!addr.isEmpty() && spatialClient != null) {
-                    spatialClient.setFixed(addr, enabled);
+    // Until claimed we only collect a fresh pose. No SpatialHost START, renderer or
+    // device preference writes. Called on the tracker looper except where noted.
+    private volatile SpatialWarm warm;
+    boolean hasWarm() { return warm!=null; }
+    private boolean localWarmRoute() {
+        return !closed && audio!=null && audio.getMode()==AudioManager.MODE_NORMAL
+            && audioRoute && spatialAvailable && spatialCompatible && bridge.isControlConnected()
+            && motionOwner.localIdle(spatialLocalMac,bridge.controlValue(6));
+    }
+    boolean beginWarm(boolean worn) {
+        if (active || warm!=null || forwarding || spatialPending() || !autoProfile ||
+                spatialMode!=SpatialWire.MODE_FIXED || !audioRoute || !spatialAvailable || !bridge.isControlConnected()) return false;
+        if (!localWarmRoute() || audio.isMusicActive()) {
+            android.util.Log.w("XL-Warm24","defer local="+localWarmRoute()+" worn="+worn);
+            return false;
+        }
+        String device=bridge.boundAddress();
+        if (device==null || device.isEmpty()) return false;
+        resume.clear();
+        automaticSetup=true;
+        long op=++operation;
+        warm=new SpatialWarm(device,op,SystemClock.elapsedRealtime(),worn);
+        android.util.Log.w("XL-Warm24","begin worn="+worn);
+        launchSetupWorker(op,true);
+        return true;
+    }
+    void warmWorn() {
+        SpatialWarm w=warm;
+        if (w!=null) w.wear(SystemClock.elapsedRealtime());
+    }
+    void checkWarm() {
+        SpatialWarm w=warm;
+        if (w!=null && (!localWarmRoute() || !w.valid(bridge.boundAddress(),SystemClock.elapsedRealtime())))
+            cancelWarm("route change");
+    }
+    void cancelWarm(String why) {
+        if (warm!=null) stopMotion(why,false);
+    }
+    // Setup worker only. Descriptors may be discovered before wear. Never guess a
+    // service id or try to acquire ownership while preparing an idle connection.
+    private boolean prime(SpatialWarm w,long gen) {
+        int service=-1;
+        synchronized (motionLock) {
+            for (MotionCodec.SensorService s:services.values()) {
+                if ("devmotion6".equalsIgnoreCase(s.getName()) && factoryByService!=null &&
+                        factoryByService.containsKey(s.getId())) {
+                    if (service!=-1) return false;
+                    service=s.getId();
                 }
-                refreshInternal();
-            } finally {
-                modeChanging = false;
-                notifyChanged();
             }
-        });
+        }
+        if (service<1 || service>255) return false;
+        android.util.Log.w("XL-Warm24","descriptor ready");
+        while (!w.worn) {
+            if (!currentSetup(w.op,gen) || !w.await(false,SystemClock.elapsedRealtime())) return false;
+        }
+        if (!currentSetup(w.op,gen) || !subscribe(service,true,w.op,gen)) return false;
+        if (!awaitPose(MotionResume.FIRST_SAMPLE_MS) || !currentSetup(w.op,gen)) return false;
+        android.util.Log.w("XL-Warm24","sample ready beforePlayback="+!w.claimed);
+        while (!w.claimed) {
+            if (!currentSetup(w.op,gen) || !w.await(true,SystemClock.elapsedRealtime())) return false;
+        }
+        long end=SystemClock.elapsedRealtime()+100L;
+        while (!SpatialWarm.fresh(SystemClock.elapsedRealtime(),latestAt)) {
+            if (!currentSetup(w.op,gen) || SystemClock.elapsedRealtime()>=end) return false;
+            pauseMotion(5L);
+        }
+        if (!currentSetup(w.op,gen) || !trackingRequested || !memory().stillPlaying()
+                || !audio.isMusicActive() || latest==null || warm!=w) return false;
+        android.util.Log.w("XL-Warm24","adopt ageMs="+(SystemClock.elapsedRealtime()-latestAt));
+        return true;
+    }
+
+    String memoryDevice() { return bridge.boundAddress(); }
+    boolean mayRestore(boolean worn) {
+        return !closed && audio!=null && SpatialChoice.eligible(worn,bridge.isControlConnected(),
+            audioRoute,spatialAvailable,audio.getMode()==AudioManager.MODE_NORMAL,
+            motionOwner.blocked(spatialLocalMac),audio.isMusicActive(),spatialPending());
+    }
+    void selectMode(int mode) {
+        if (!closed) handler.post(() -> applyMode(mode,false));
+    }
+    void applyMode(int mode,boolean automatic) {
+        if (closed || modeChanging || stopping || calibrationMode || trackingRequested) return;
+        if (mode<SpatialWire.MODE_OFF || mode>SpatialWire.MODE_HEAD_TRACKING) return;
+        String addr=bridge.boundAddress();
+        if (addr==null || addr.isEmpty() || spatialClient==null) return;
+        resumeTrackingAfterReadback=false;
+        int prior=spatialMode;
+        SpatialWarm w=warm;
+        if (w!=null) {
+            if (automatic && mode==SpatialWire.MODE_HEAD_TRACKING && localWarmRoute()) {
+                trackingRequested=true;
+                if (w.claim(addr,SystemClock.elapsedRealtime())) {
+                    android.util.Log.w("XL-Warm24","claim");
+                    notifyChanged();
+                    return;
+                }
+                trackingRequested=false;
+            }
+            cancelWarm("explicit or expired");
+        }
+        if (mode==SpatialWire.MODE_HEAD_TRACKING) {
+            automaticSetup=automatic;
+            startTracking();
+            if (!automatic && trackingRequested) memory().manual(addr,mode,prior);
+            if (!trackingRequested) automaticSetup=false;
+            return;
+        }
+        boolean canStop=mode==SpatialWire.MODE_OFF && (active || forwarding);
+        if (!audioRoute && !canStop) return;
+        if (mode==SpatialWire.MODE_OFF) resume.clear();
+        modeChanging=true;
+        notifyChanged();
+        try {
+            if (active || forwarding) stopMotion("Switching spatial mode",mode==SpatialWire.MODE_FIXED);
+            Bundle result=spatialClient.setFixed(addr,mode==SpatialWire.MODE_FIXED);
+            if (!automatic && result!=null && result.getBoolean("ok",false)) memory().manual(addr,mode,prior);
+            refreshInternal();
+            if (automatic && result!=null && result.getBoolean("ok",false) && spatialMode==mode) memory().applied(addr,mode);
+        } finally {
+            modeChanging=false;
+            notifyChanged();
+        }
     }
 
     void handleCalibrationCommand(int action, float[] submittedMatrix) {
@@ -301,64 +443,83 @@ final class HostSpatialTracker {
      */
     void onRawPacket(byte[] packet) {
         if (closed || !active || packet == null || packet.length < 6 || (packet[4] & 0xff) != 0x17) return;
+        MotionResume.Attempt atArrival = subscription;
         long now = SystemClock.elapsedRealtime();
-        PoseSample nextPose = null;
+        boolean post = false;
         synchronized (motionLock) {
-            if (!active) return;
+            if (!active || subscription != atArrival) return;
+            motionDiagnostics.packet();
             // One protobuf pass yields both descriptors and the pose.
-            Event.Motion motion = MotionCodec.INSTANCE.inspect(packet, profileService, discoveredServices);
+            Event.Motion motion = MotionCodec.INSTANCE.inspect(packet,
+                atArrival == null ? -1 : atArrival.service, discoveredServices);
             if (!discoveredServices.isEmpty()) {
                 for (int i = 0; i < discoveredServices.size(); i++) {
                     MotionCodec.SensorService s = discoveredServices.get(i);
+                    if (autoProfile || factoryByService != null) {
+                        cacheFactory(s.getId(), "devmotion6".equalsIgnoreCase(s.getName())
+                            ? factoryDescriptor(packet, s.getId()) : null);
+                    }
                     services.put(s.getId(), s);
                 }
                 discoveredServices.clear();
+                // Descriptor-only frames never reach the pose notification below.
+                synchronized (motionSignal) { motionSignal.notifyAll(); }
             }
-            if (motion == null) return;
-            poses++;
+            if (motion == null && atArrival != null && poses == 0) {
+                Event.MotionAcknowledgement ack = MotionCodec.INSTANCE.acknowledgement(packet);
+                if (ack != null && ack.getService() == atArrival.service && ack.getError() != 0L) {
+                    motionAckError = ack.getError();
+                    synchronized (motionSignal) { motionSignal.notifyAll(); }
+                }
+            }
+            if (motion == null || atArrival == null || !atArrival.accept(subscription, motion.getService())) return;
+            if (poses == 0) {
+                boolean fromDevice = selectFactory(atArrival.service);
+                if (subscriptionBasis != null) {
+                    android.util.Log.w(TAG, fromDevice
+                        ? "stage=axes source=devmotion6-h2h" : "stage=axes source=pro-default");
+                }
+            }
             latest = motion.getOrientation();
             latestAt = now;
+            poses++;
+            motionDiagnostics.accepted(now);
             if (collecting) calibration.sample(motion.getOrientation());
 
             int side = motion.getSide();
-            if (!customCalibrated && side != 0 && side != activeSide) {
+            // The stream can alternate side bits during one continuous motion.
+            if (subscriptionBasis == null && !autoProfile && !customCalibrated && side != 0 && side != activeSide) {
                 activeSide = side;
                 matrix = MotionCalibration.Companion.defaultMatrix(bridge.currentModel(), side);
             }
 
-            List<Double> calMatrix = matrix;
+            List<Double> calMatrix = subscriptionBasis != null ? subscriptionBasis : matrix;
             if (forwarding && calMatrix != null) {
                 headTracker.update(motion.getOrientation(), calMatrix, now, poseVector);
-                nextPose = new PoseSample(now, session,
-                    (float) poseVector[0], (float) poseVector[1], (float) poseVector[2]);
+                motionDiagnostics.vectorReady();
+                post = pendingPose.publish(now, session, poseVector);
             }
         }
+        if (post && !poseHandler.post(deliverPose)) pendingPose.rejected();
         synchronized (motionSignal) { motionSignal.notifyAll(); }
-        if (nextPose != null) {
-            pendingPose.set(nextPose);
-            if (poseScheduled.compareAndSet(false, true) && !poseHandler.post(this::sendLatestPose)) {
-                poseScheduled.set(false);
-            }
-        }
     }
 
     private void sendLatestPose() {
-        poseScheduled.set(false);
-        PoseSample sample = pendingPose.getAndSet(null);
-        if (sample == null || closed || !forwarding || sample.generation() != session) return;
-        if (SystemClock.elapsedRealtime() - sample.captured() > 250L) return;
+        if (!pendingPose.take(sample) || closed || !forwarding) return;
+        final long generation = sample.generation;
+        if (generation != session) return;
+        if (SystemClock.elapsedRealtime() - sample.captured > 250L) return;
         String addr = bridge.boundAddress();
         if (addr.isEmpty() || spatialClient == null) return;
-        poseArray[0] = sample.x(); poseArray[1] = sample.y(); poseArray[2] = sample.z();
         boolean accepted = spatialClient.sendPose(
             addr,
-            sample.captured(),
+            sample.captured,
             poseSequence.incrementAndGet(),
-            poseArray
+            sample.vector
         );
-        if (!accepted && forwarding && sample.generation() == session) {
+        if (!accepted && forwarding && generation == session) {
             handler.post(() -> {
-                if (forwarding && sample.generation() == session) {
+                if (forwarding && generation == session) {
                     stopMotion("Tracking interrupted");
                 }
             });
@@ -409,7 +570,7 @@ final class HostSpatialTracker {
     }
 
     private void startTracking() {
-        if (trackingRequested || stopping || modeChanging || calibrationMode) return;
+        if (forwarding || trackingRequested || stopping || modeChanging || calibrationMode) return;
         loadCalibration();
         if (matrix == null || !bridge.isControlConnected()) return;
         refreshInternal();
@@ -423,6 +584,7 @@ final class HostSpatialTracker {
     }
 
     private void beginCalibration() {
+        cancelWarm("calibration");
         resumeTrackingAfterReadback = false;
         if (stopping || trackingRequested || forwarding || modeChanging || calibrationMode) return;
         if (!bridge.isControlConnected()) return;
@@ -492,6 +654,11 @@ final class HostSpatialTracker {
 
         handler.post(() -> {
             if (closed || operation != opGen || !active || !trackingRequested) return;
+            if (warm!=null && (!setupAllowed(opGen) || !memory().stillPlaying())) {
+                stopMotion("Motion unavailable");
+                return;
+            }
+            warm=null;
             forwarding = true;
             trackingRequested = false;
             statusCode = STATUS_TRACKING;
@@ -564,12 +731,111 @@ final class HostSpatialTracker {
         bridge.onHostMessage(HubWire.MSG_SPATIAL_RECENTERED, "");
     }
 
+    private boolean setupAllowed(long opGen) {
+        SpatialWarm w=warm;
+        if (w==null) return !automaticSetup || memory().stillPlaying();
+        return w.op==opGen && w.valid(bridge.boundAddress(),SystemClock.elapsedRealtime())
+                && localWarmRoute() && (!w.claimed || memory().stillPlaying());
+    }
+
+    private boolean currentSetup(long opGen, long gen) {
+        return !closed && active && session == gen && operation == opGen
+            && setupAllowed(opGen)
+            && !Thread.currentThread().isInterrupted() && !motionOwner.blocked(spatialLocalMac);
+    }
+
+    private void awaitDescriptor(long timeoutMs, long opGen, long gen) {
+        long deadline = SystemClock.elapsedRealtime() + timeoutMs;
+        synchronized (motionSignal) {
+            while (currentSetup(opGen, gen)) {
+                for (MotionCodec.SensorService service : services.values()) {
+                    if ("devmotion6".equalsIgnoreCase(service.getName())) return;
+                }
+                long remaining = deadline - SystemClock.elapsedRealtime();
+                if (remaining <= 0L) return;
+                try { motionSignal.wait(remaining); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); return; }
+            }
+        }
+    }
+
+    // Serialize writes with cancellation. Never hold motionLock across a transport call.
+    private boolean subscribe(int service, boolean quick, long opGen, long gen) {
+        synchronized (subscriptionLock) {
+            if (!currentSetup(opGen, gen)) return false;
+            if (!bridge.writeAacp(MotionCodec.INSTANCE.subscription(service, 20000, ++requestSequence))) {
+                return false;
+            }
+            synchronized (motionLock) {
+                latest = null;
+                latestAt = 0L;
+                poses = 0;
+                motionDiagnostics.reset();
+                motionAckError = 0L;
+                subscription = new MotionResume.Attempt(service, quick);
+            }
+            return true;
+        }
+    }
+
+    private void unsubscribe(boolean switchingToFixed) {
+        synchronized (subscriptionLock) {
+            MotionResume.Attempt old;
+            synchronized (motionLock) {
+                old = subscription;
+                subscription = null;
+                latest = null;
+                latestAt = 0L;
+                poses = 0;
+                motionDiagnostics.reset();
+            }
+            if (old == null) return;
+            boolean sent = bridge.writeAacp(MotionCodec.INSTANCE.subscription(old.service, 0, ++requestSequence));
+            if (switchingToFixed && forwarding && bridge.isControlConnected()) {
+                resume.save(bridge.boundAddress(), old, sent, ownershipTouched);
+            }
+        }
+    }
+
+    // A local route, an active Android player and a recent AirPods source report must
+    // agree before changing 0x06 on a shared connection. Never issue a TiPi takeover.
+    private boolean tryMotionOwnership(long opGen, long gen) {
+        if (automaticSetup) return false;
+        if (!currentSetup(opGen, gen) || spatialClient == null || audio == null) return false;
+        String addr = bridge.boundAddress();
+        if (addr == null || addr.isEmpty()) return false;
+        Bundle current = spatialClient.query(addr);
+        if (!current.getBoolean("ok", false) || !current.getBoolean("available", false)
+                || !current.getBoolean("route", false)) return false;
+        String self = current.getString("localMac", "");
+        synchronized (subscriptionLock) {
+            if (!currentSetup(opGen, gen) || !bridge.isControlConnected() || !addr.equals(bridge.boundAddress())
+                    || !self.equalsIgnoreCase(spatialLocalMac) || audio.getMode() != AudioManager.MODE_NORMAL) return false;
+            Integer owns = bridge.controlValue(6);
+            int permission = motionOwner.permission(self, owns, bridge.usesNativeSocket(),
+                trackingRequested && !calibrationMode && audio.isMusicActive(), SystemClock.elapsedRealtime());
+            if (permission == MotionOwner.DENY) {
+                DiagnosticLog.i(TAG, "Motion ownership unchanged: insufficient local evidence or already owned");
+                return false;
+            }
+            ownershipBefore = permission == MotionOwner.SINGLE ? owns : null;
+            ownershipTouched = bridge.writeAacp(Aacp.INSTANCE.control(6, Collections.singletonList(1)));
+            DiagnosticLog.i(TAG, ownershipTouched ? "Motion ownership: one guarded retry" : "Motion ownership write failed");
+            return ownershipTouched;
+        }
+    }
+
     private boolean prepareMotion(long opGen) {
         if (active || !bridge.isControlConnected()) return false;
+        if (motionOwner.blocked(spatialLocalMac)) {
+            DiagnosticLog.i(TAG, "Motion setup deferred: remote source or call");
+            return false;
+        }
         if (audio == null || audio.getMode() != AudioManager.MODE_NORMAL || !audioRoute) return false;
 
         long gen;
         synchronized (motionLock) {
+            if (closed || active || operation != opGen || Thread.currentThread().isInterrupted()) return false;
             active = true;
             gen = ++session;
             headTracker.reset(null);
@@ -577,48 +843,72 @@ final class HostSpatialTracker {
             latestAt = 0L;
             motionStartedAt = SystemClock.elapsedRealtime();
             poses = 0;
-            profileService = -1;
+            motionDiagnostics.reset();
+            subscription = null;
             services.clear();
         }
 
         try {
+            int previous = resume.consume(bridge.boundAddress(), trackingRequested && !calibrationMode,
+                spatialMode == SpatialWire.MODE_FIXED, bridge.controlValue(6));
+            if (previous > 0 && currentSetup(opGen, gen)) {
+                boolean sent = subscribe(previous, true, opGen, gen);
+                if (sent && awaitPose(MotionResume.FIRST_SAMPLE_MS) && latest != null && currentSetup(opGen, gen)) {
+                    DiagnosticLog.i(TAG, "Motion resumed with fresh sample after "
+                        + (SystemClock.elapsedRealtime() - motionStartedAt) + " ms");
+                    return true;
+                }
+                synchronized (subscriptionLock) {
+                    if (!currentSetup(opGen, gen)) return false;
+                    if (sent) unsubscribe(false);
+                    services.clear();
+                }
+            }
             for (byte[] setup : MotionCodec.INSTANCE.rtBuddySetup()) {
-                if (closed || !active || session != gen || operation != opGen) return false;
+                if (!currentSetup(opGen, gen)) return false;
                 bridge.writeAacp(setup);
                 pauseMotion(150L);
             }
             // Give the stack time to drain the setup writes before asking for descriptors.
             pauseMotion(800L);
+            if (!currentSetup(opGen, gen)) return false;
             if (!bridge.writeAacp(MotionCodec.INSTANCE.descriptorRequest(++requestSequence))) return false;
-            pauseMotion(1500L);
+            awaitDescriptor(1500L, opGen, gen);
+            if (!currentSetup(opGen, gen)) return false;
 
-            Integer owns = bridge.controlValue(6);
-            ownershipBefore = (owns != null && (owns == 0 || owns == 1)) ? owns : null;
-            if ((ownershipBefore == null || ownershipBefore != 1) && (Integer.valueOf(0).equals(ownershipBefore) || !bridge.usesNativeSocket())) {
-                ownershipTouched = bridge.writeAacp(Aacp.INSTANCE.control(6, Collections.singletonList(1)));
-                pauseMotion(1000L);
-                bridge.writeAacp(MotionCodec.INSTANCE.descriptorRequest(++requestSequence));
-                pauseMotion(1200L);
-            }
-
-            List<Integer> discovered = new ArrayList<>();
-            for (MotionCodec.SensorService s : services.values()) {
-                if ("devmotion6".equalsIgnoreCase(s.getName())) discovered.add(s.getId());
-            }
-            if (discovered.isEmpty()) {
-                Collections.addAll(discovered, 15, 16, 14, 6);
-            }
-
-            for (int candidate : discovered) {
-                if (closed || !active || session != gen || operation != opGen) return false;
-                profileService = candidate;
-                if (!bridge.writeAacp(MotionCodec.INSTANCE.subscription(candidate, 20000, ++requestSequence))) {
-                    return false;
+            SpatialWarm w=warm;
+            if (w!=null) return prime(w,gen);
+            // First try an ordinary subscription without changing the audio owner.
+            // A second pass is permitted only after all candidates failed and a guarded claim succeeded.
+            for (int pass = 0; pass < 2; pass++) {
+                List<Integer> discovered = new ArrayList<>();
+                for (MotionCodec.SensorService s : services.values()) {
+                    if ("devmotion6".equalsIgnoreCase(s.getName())) discovered.add(s.getId());
                 }
-                if (awaitPose(3500L)) break;
-                bridge.writeAacp(MotionCodec.INSTANCE.subscription(candidate, 0, ++requestSequence));
+                boolean fallback = discovered.isEmpty();
+                if (fallback) Collections.addAll(discovered, 15, 16, 14, 6);
+                for (int candidate : discovered) {
+                    if (!currentSetup(opGen, gen)) return false;
+                    if (!subscribe(candidate, false, opGen, gen)) {
+                        DiagnosticLog.i(TAG, "Motion subscription write failed");
+                        return false;
+                    }
+                    long wait = fallback ? 800L : 3500L;
+                    if (awaitPose(wait)) return currentSetup(opGen, gen) && latest != null;
+                    synchronized (subscriptionLock) {
+                        if (!currentSetup(opGen, gen)) return false;
+                        DiagnosticLog.i(TAG, motionAckError == 0L ? "Motion subscription: no first pose"
+                            : "Motion subscription rejected, code=" + motionAckError);
+                        unsubscribe(false);
+                    }
+                }
+                if (pass != 0 || !tryMotionOwnership(opGen, gen)) return false;
+                pauseMotion(1000L);
+                if (!currentSetup(opGen, gen)) return false;
+                bridge.writeAacp(MotionCodec.INSTANCE.descriptorRequest(++requestSequence));
+                awaitDescriptor(1200L, opGen, gen);
             }
-            return !closed && active && session == gen && operation == opGen && poses > 0 && latest != null;
+            return false;
         } catch (RuntimeException error) {
             DiagnosticLog.w(TAG, "Motion preparation failed", error);
             return false;
@@ -645,7 +935,8 @@ final class HostSpatialTracker {
     private boolean awaitPose(long timeoutMs) {
         long deadline = SystemClock.elapsedRealtime() + timeoutMs;
         synchronized (motionSignal) {
-            while (!closed && active && poses == 0) {
+            while (!closed && active && poses == 0 && motionAckError == 0L
+                    && !motionOwner.blocked(spatialLocalMac)) {
                 long remaining = deadline - SystemClock.elapsedRealtime();
                 if (remaining <= 0L) break;
                 try { motionSignal.wait(Math.min(remaining, 250L)); }
@@ -663,16 +954,26 @@ final class HostSpatialTracker {
     }
 
     private void stopMotion(String reason) {
+        stopMotion(reason, false);
+    }
+
+    private void stopMotion(String reason, boolean switchingToFixed) {
         if (stopping) return;
+        resume.clear();
         stopping = true;
+        SpatialWarm abandoned=warm;
+        warm=null;
+        if (abandoned!=null) {
+            abandoned.cancel();
+            android.util.Log.w("XL-Warm24","release claimed="+abandoned.claimed);
+        }
+        automaticSetup=false;
+        memory().abandon();
         operation++;
         interruptSetupWorker();
         handler.removeCallbacks(motionWatchdog);
         trackingRequested = false;
-        int subService = profileService;
-        if (active && subService >= 0) {
-            bridge.writeAacp(MotionCodec.INSTANCE.subscription(subService, 0, ++requestSequence));
-        }
+        unsubscribe(switchingToFixed);
         synchronized (motionLock) {
             active = false;
             forwarding = false;
@@ -681,7 +982,7 @@ final class HostSpatialTracker {
             calibrationPreparing = false;
             collecting = false;
         }
-        pendingPose.set(null);
+        pendingPose.clear();
 
         boolean restore = ownershipTouched;
         Integer previous = ownershipBefore;
@@ -694,15 +995,16 @@ final class HostSpatialTracker {
         if (!addr.isEmpty() && spatialClient != null) {
             spatialClient.stopTracking(addr);
         }
-        if (restore && bridge.isControlConnected()) {
-            if (Integer.valueOf(0).equals(previous)) {
-                bridge.writeAacp(Aacp.INSTANCE.control(6, Collections.singletonList(0)));
-            } else {
-                bridge.reconnectControl();
-            }
+        // Never reset a shared AACP link or undo a subsequent source switch.
+        if (restore && Integer.valueOf(0).equals(previous) && bridge.isControlConnected()
+                && motionOwner.single(spatialLocalMac) && audio != null && audio.getMode() == AudioManager.MODE_NORMAL
+                && Integer.valueOf(1).equals(bridge.controlValue(6))) {
+            bridge.writeAacp(Aacp.INSTANCE.control(6, Collections.singletonList(0)));
         }
         stopping = false;
         statusCode = STATUS_IDLE;
+        if (abandoned!=null && abandoned.claimed && !forwarding && "Motion unavailable".equals(reason))
+            memory().retryPlayback();
         DiagnosticLog.i(TAG, "Host spatial tracker stopped: " + reason);
         notifyChanged();
     }
@@ -715,6 +1017,137 @@ final class HostSpatialTracker {
         }
     }
 
+    // All accesses hold motionLock. Independent descriptors can arrive in
+    // either order. The current subscription must outlive preference refreshes.
+    private Map<Integer, List<Double>> factoryByService;
+    private List<Double> subscriptionBasis;
+
+    private void invalidateFactory() {
+        synchronized (motionLock) {
+            factoryByService = null;
+            subscriptionBasis = null;
+        }
+    }
+
+    private void cacheFactory(int id, List<Double> basis) {
+        if (id < 1 || id > 255) return;
+        if (basis == null) {
+            if (factoryByService != null) factoryByService.remove(id);
+            return;
+        }
+        if (factoryByService == null) factoryByService = new HashMap<>();
+        factoryByService.put(id, basis);
+    }
+
+    private boolean selectFactory(int id) {
+        subscriptionBasis = null;
+        if (!autoProfile || calibrationMode) return false;
+        List<Double> basis = factoryByService == null ? null : factoryByService.get(id);
+        subscriptionBasis = basis != null ? basis : factoryFallback();
+        return basis != null;
+    }
+
+    // The AACP devmotion6 vector and this HIDL7 renderer need a sensor-frame
+    // half-turn about X. This is a transport adaptation, not an Apple API rule.
+    // For M=-R(h)diag(1,-1,-1), the tracker and DolbyHidl together deliver
+    // R(h)diag(1,-1,-1) * vec(conj(q0)*qt), without Euler angles.
+    private static List<Double> factoryBasis(List<Double> negativeRotation) {
+        List<Double> out = new ArrayList<>(9);
+        for (int i = 0; i < 9; ++i) {
+            double v = negativeRotation.get(i);
+            out.add(i % 3 == 0 ? v : -v);
+        }
+        return out;
+    }
+
+    private static List<Double> factoryFallback() {
+        // Legacy Pro template in the same reference convention as the
+        // observed devmotion6 descriptor. No inference from live side flags.
+        return factoryBasis(MotionCalibration.Companion.defaultMatrix("Pro", 1));
+    }
+
+    private static List<Double> factoryDecode(Object value) {
+        if (!(value instanceof byte[]) || ((byte[]) value).length != 8) return null;
+        byte[] bytes = (byte[]) value;
+        double[] q = new double[4];
+        double sum = 0;
+        for (int i = 0; i < 4; i++) {
+            q[i] = (short)((bytes[2*i] & 255) | (bytes[2*i+1] << 8)) / 32767.0;
+            sum += q[i]*q[i];
+        }
+        // Reject corrupt and incompatible payloads before normalization.
+        if (sum < 0.98 || sum > 1.02) return null;
+        Quaternion h = new Quaternion(q[0],q[1],q[2],q[3]);
+        return factoryBasis(MotionCalibration.Companion.fromHeadToHeadsetQuaternion(h));
+    }
+
+    // Descriptor-only cursor. MotionCodec.inspect has already validated WX
+    // framing and the optional trailer. Avoid scanning raw bytes for a magic
+    // string: field 5 must contain this service ID and its own IO dictionary.
+    private static int factoryInt(byte[] p, int[] cursor, int end) {
+        int n = 0;
+        for (int shift=0; shift<=28 && cursor[0]<end; shift+=7) {
+            int b = p[cursor[0]++] & 255;
+            if (shift==28 && b>7) return -1;
+            n |= (b & 127) << shift;
+            if (b<128) return n;
+        }
+        return -1;
+    }
+
+    private static List<Double> factoryDescriptor(byte[] p, int service) {
+        int[] cursor = {12};
+        int limit = p.length;
+        int descEnd = -1, id = -1, start = -1, length = 0;
+        boolean trailerAllowed = false;
+        List<Double> found = null;
+        while (cursor[0] < limit || descEnd >= 0) {
+            int pos = cursor[0];
+            if (pos == descEnd) {
+                if (id == service && start >= 0) {
+                    Map<?,?> meta = IoSerial.INSTANCE.dictionary(p, start, length);
+                    if (found != null || meta == null || !"devmotion6".equals(meta.get("AccessoryService"))) return null;
+                    found = factoryDecode(meta.get("H2HTransformation"));
+                    if (found == null) return null;
+                }
+                descEnd = -1;
+                continue;
+            }
+            if (descEnd < 0 && trailerAllowed && limit-pos == 2) break;
+            int end = descEnd < 0 ? limit : descEnd;
+            int tag = factoryInt(p,cursor,end);
+            if (tag<8) return null;
+            int wire = tag & 7;
+            if (wire == 0) {
+                if (descEnd >= 0 && tag == 8) {
+                    if (id != -1) return null;
+                    id = factoryInt(p,cursor,end);
+                    if (id <= 0) return null;
+                } else {
+                    if (descEnd < 0 && tag == 16 && cursor[0] < end) trailerAllowed = (p[cursor[0]] & 4) != 0;
+                    do {
+                        if (cursor[0] >= end) return null;
+                    } while (p[cursor[0]++] < 0);
+                }
+                continue;
+            }
+            int size = wire==2 ? factoryInt(p,cursor,end) : wire==1 ? 8 : wire==5 ? 4 : -1;
+            if (size < 0 || size > end-cursor[0]) return null;
+            if (descEnd < 0 && tag == 42) {
+                descEnd = cursor[0]+size;
+                id = start = -1;
+                continue;
+            }
+            if (descEnd >= 0 && tag == 18) {
+                if (start != -1) return null;
+                start = cursor[0];
+                length = size;
+            }
+            cursor[0] += size;
+        }
+        return found;
+    }
+
     private String calibrationKey = "";
 
     private void loadCalibration() {
@@ -725,9 +1158,13 @@ final class HostSpatialTracker {
         String key = addr + "|" + model + "|" + fw + "|" + activeSide;
         if (key.equals(calibrationKey)) return;
         calibrationKey = key;
-        List<Double> fallback = MotionCalibration.Companion.defaultMatrix(model, activeSide);
+        boolean supported = "shennong".equals(android.os.Build.DEVICE) &&
+            ("A3063".equals(model) || "A3064".equals(model) || "A3065".equals(model)) && !addr.isEmpty();
+        autoProfile = supported;
+        List<Double> fallback = supported ? factoryFallback() : MotionCalibration.Companion.defaultMatrix(model, activeSide);
         if (addr.isEmpty() || model.isEmpty() || fw.isEmpty()) {
-            if (!customCalibrated) matrix = fallback;
+            customCalibrated = false;
+            matrix = fallback;
             return;
         }
         if (!addr.equalsIgnoreCase(hostStorage.getString("spatial_cal_addr", ""))
@@ -737,7 +1174,14 @@ final class HostSpatialTracker {
             matrix = fallback;
             return;
         }
+        // Retain legacy values for rollback, but opt into manual mode only
+        // after an explicit successful calibration with this coordinate chain.
         String raw = hostStorage.getString("spatial_cal_matrix", null);
+        if (supported && !"h2h-v1".equals(hostStorage.getString("spatial_cal_basis", ""))) {
+            customCalibrated = false;
+            matrix = fallback;
+            return;
+        }
         if (raw == null || raw.isEmpty()) {
             customCalibrated = false;
             matrix = fallback;
@@ -761,11 +1205,13 @@ final class HostSpatialTracker {
                 return;
             }
         }
+        autoProfile = false;
         customCalibrated = true;
         matrix = parsed;
     }
 
     private void persistCalibration(List<Double> values) {
+        autoProfile = false;
         calibrationKey = "";
         String addr = bridge.boundAddress();
         String model = bridge.currentModel();
@@ -781,18 +1227,26 @@ final class HostSpatialTracker {
             .putString("spatial_cal_model", model)
             .putString("spatial_cal_firmware", fw)
             .putString("spatial_cal_matrix", sb.toString())
+            .putString("spatial_cal_basis", "h2h-v1")
             .apply();
     }
 
     private void notifyChanged() {
+        memory().changed();
         bridge.onSpatialStateChanged();
     }
 
     private void close() {
+        SpatialWarm w=warm;
+        if (w!=null) w.cancel();
+        if (memoryInstance!=null) memoryInstance.close();
+        closeTracker();
+    }
+    private void closeTracker() {
         closed = true;
         operation++;
         interruptSetupWorker();
-        pendingPose.set(null);
+        pendingPose.clear();
         handler.removeCallbacksAndMessages(null);
         poseHandler.removeCallbacksAndMessages(null);
         if (active || forwarding) {

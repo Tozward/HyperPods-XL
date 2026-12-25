@@ -44,4 +44,4 @@ target_compile_options(hyperpods_audio PRIVATE -Wall -Wextra -Werror -fno-except
     -fvisibility=hidden -fvisibility-inlines-hidden)
 target_link_options(hyperpods_audio PRIVATE "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/exports.map"
     "-Wl,-z,max-page-size=16384" "-Wl,--icf=safe")
-target_link_libraries(hyperpods_audio PRIVATE effect_aidl_ndk xz_embedded binder_ndk log dl)
+target_link_libraries(hyperpods_audio PRIVATE effect_aidl_ndk xz_embedded binder_ndk log dl android)

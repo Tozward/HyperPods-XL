@@ -620,4 +620,19 @@
     <string name="smart_routing_claimed_log">"已将 AirPods 音频接管至本机"</string>
     <string name="place_both_airpods_anc">"将两侧 AirPods 都放入耳中以使用降噪"</string>
     <string name="place_both_airpods_adaptive">"将两侧 AirPods 都放入耳中以使用自适应"</string>
+    <string name="en352_title">EN 352 听力保护</string>
+    <string name="en352_disabled">耳机已关闭 EN 352 保护。</string>
+    <string name="en352_off">聆听模式为关闭，听力保护未生效。</string>
+    <string name="en352_environment">当前模式已关闭“降低高音量”，听力保护未生效。</string>
+    <string name="en352_unknown">已开启，当前模式或上限尚未确认。</string>
+    <string name="en352_limit">耳机上报媒体上限 82 dBA。此值并非当前声压，实际保护取决于佩戴和聆听模式。</string>
+    <string name="en352_question">关闭 EN 352 听力保护？</string>
+    <string name="en352_warning">关闭后耳机可能不再限制媒体音量，声音可能变大。请先暂停播放，调低音量。</string>
+    <string name="en352_confirm">确认关闭</string>
+    <string name="xl_ce_title">小米音量补偿</string>
+    <string name="xl_ce_help">仅在这副耳机使用 XL Dolby 空间音频时，按峰值余量补偿最多 3.5 dB。系统音量和 EN 352 设置保持不变。</string>
+    <string name="xl_ce_question">开启小米音量补偿？</string>
+    <string name="xl_ce_warning">声音可能突然变大。请先暂停播放并调低音量。开启后，重连这副耳机时会继续使用此设置。</string>
+    <string name="xl_ce_confirm">确认开启</string>
+    <string name="xl_ce_failed">设置未保存，请确认耳机和框架已连接。</string>
 </resources>

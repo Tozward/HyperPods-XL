@@ -1,7 +1,11 @@
 #include <jni.h>
+#include <android/log.h>
+#include <sys/system_properties.h>
+#include <cstring>
 
 #include "aeld_codec.h"
 #include "port_api.h"
+#include "dolby_hidl.h"
 
 void port_codecs(const port::CodecPlugin* const** codecs, size_t* count) {
     static const port::CodecPlugin* plugins[] = {aeld::plugin()};
@@ -14,6 +18,23 @@ Java_io_github_leset0ng_hyperpodsxl_hook_BluetoothAudioNative_installed(JNIEnv*,
     return port::installed();
 }
 
+// Called from the route/configuration path, never from the encoder thread.
+extern "C" JNIEXPORT void JNICALL
+Java_io_github_leset0ng_hyperpodsxl_hook_BluetoothAudioNative_setCeRestore(JNIEnv*, jclass, jboolean requested) {
+    char ce[PROP_VALUE_MAX]{}, absDisabled[PROP_VALUE_MAX]{};
+    __system_property_get("sys.audio.ceregion", ce);
+    __system_property_get("persist.bluetooth.disableabsvol", absDisabled);
+    const bool active = std::strcmp(ce, "true") == 0;
+    const bool blocked = absDisabled[0] && std::strcmp(absDisabled, "false") && std::strcmp(absDisabled, "0");
+    const bool enabled = requested && active && !blocked;
+    port::spatial().set_ce_restore(enabled);
+    static std::atomic<int> last{-1};
+    const int next = (requested << 2) | (active << 1) | enabled;
+    if (last.exchange(next) != next)
+        __android_log_print(ANDROID_LOG_WARN, "HyperPods-Audio",
+            "stage=ce event=gate requested=%d ce=%d enabled=%d", requested, active, enabled);
+}
+
 extern "C" JNIEXPORT jint JNICALL
 Java_io_github_leset0ng_hyperpodsxl_hook_BluetoothAudioNative_status(JNIEnv*, jclass) {
     return (aeld::encoder_ready() ? 1 : 0) |
@@ -23,7 +44,8 @@ Java_io_github_leset0ng_hyperpodsxl_hook_BluetoothAudioNative_status(JNIEnv*, jc
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_io_github_leset0ng_hyperpodsxl_hook_BluetoothAudioNative_setTarget(JNIEnv*, jclass, jlong address) {
+Java_io_github_leset0ng_hyperpodsxl_hook_BluetoothAudioNative_setTarget(JNIEnv* env, jclass, jlong address) {
+    if (address) port::DolbyHidl::bind(env);
     port::set_target(static_cast<uint64_t>(address));
 }
 
