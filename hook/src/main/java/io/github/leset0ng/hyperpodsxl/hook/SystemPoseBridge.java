@@ -49,6 +49,7 @@ public final class SystemPoseBridge implements AutoCloseable {
     private String owner;
     private boolean watchdog;
     private long checkAt, retryAt, lastWrite, writes, checks, failures, lastWarning;
+    private long replaced, peakAge;
 
     public SystemPoseBridge(Spatializer system, AudioManager audio) {
         this(() -> new AndroidPort(system, audio), SystemClock::elapsedRealtime,
@@ -143,7 +144,9 @@ public final class SystemPoseBridge implements AutoCloseable {
             queued=false;
             resuming = resumeAt != 0;
             if (resuming && clock.getAsLong()-captured > RESUME_MAX_MS) return;
-            a=x; b=y; c=z; at=captured; target=address;
+            at=captured;
+            if (at <= delivered) return;
+            target=address;
         }
         long now=clock.getAsLong();
         if (now < retryAt || !fresh(at)) return;
@@ -158,7 +161,7 @@ public final class SystemPoseBridge implements AutoCloseable {
             if (output == 0) {
                 output=current;
                 if (mode(target) != FIXED) throw new IllegalStateException("busy");
-                if (generation != epoch || !fresh(at)) { output=0; return; }
+                if (generation != epoch) { output=0; return; }
                 owner=target;
                 enable(epoch);
             } else if (checking) {
@@ -170,14 +173,22 @@ public final class SystemPoseBridge implements AutoCloseable {
                 checks++;
                 checkAt=now+CHECK_MS;
             }
-            byte[] pose=rotation.putFloat(12,a).putFloat(16,-b).putFloat(20,-c).array();
+            // Route and mode calls can block for several producer periods.
+            // The already queued drain will skip this sample once delivered.
+            synchronized (this) {
+                if (epoch == generation && at != captured) replaced++;
+                at=captured;
+                a=x; b=y; c=z;
+            }
             if (!canWrite(epoch,at)) {
                 release();
                 return;
             }
+            byte[] pose=rotation.putFloat(12,a).putFloat(16,-b).putFloat(20,-c).array();
             port.set(POSE,pose);
             writes++;
             lastWrite=clock.getAsLong();
+            peakAge=Math.max(peakAge,lastWrite-at);
             synchronized (this) {
                 if (epoch == generation) {
                     delivered=at;
@@ -192,7 +203,8 @@ public final class SystemPoseBridge implements AutoCloseable {
                 }
             }
             if (writes==1 || (checking && checks%10==0))
-                log.accept("modeConfirmed output="+output+" writes="+writes+" checked="+checks+" failures="+failures);
+                log.accept("modeConfirmed output="+output+" writes="+writes+" checked="+checks+" failures="+failures
+                    +" replaced="+replaced+" peakAgeMs="+peakAge);
         } catch (Exception | LinkageError error) {
             // Only a valid readback of FIXED on the verified owner may take this path.
             // Every retry waits for a new producer frame and rechecks route, ABI and mode.
@@ -276,7 +288,7 @@ public final class SystemPoseBridge implements AutoCloseable {
         owner=null;
         port=null;
         output=0;
-        writes=checks=checkAt=0;
+        writes=checks=checkAt=replaced=peakAge=0;
     }
 
     /** Use the calling process's existing AudioService permissions. */

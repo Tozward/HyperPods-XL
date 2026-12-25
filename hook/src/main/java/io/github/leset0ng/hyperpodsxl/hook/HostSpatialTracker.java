@@ -13,6 +13,7 @@ import io.github.leset0ng.hyperpodsxl.protocol.Event;
 import io.github.leset0ng.hyperpodsxl.protocol.IoSerial;
 import io.github.leset0ng.hyperpodsxl.protocol.MotionCalibration;
 import io.github.leset0ng.hyperpodsxl.protocol.MotionCodec;
+import io.github.leset0ng.hyperpodsxl.protocol.MotionTimeline;
 import io.github.leset0ng.hyperpodsxl.protocol.Quaternion;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -78,6 +79,9 @@ final class HostSpatialTracker {
     private final Object motionLock = new Object();
     private final MotionDiagnostics motionDiagnostics = new MotionDiagnostics();
     private final Map<Integer, MotionCodec.SensorService> services = new ConcurrentHashMap<>();
+    private final MotionTimeline timeline = new MotionTimeline();
+    private boolean factoryStream;
+    private int predicted;
     private final LatestPose pendingPose = new LatestPose();
     private final AtomicLong poseSequence = new AtomicLong();
     private final Runnable deliverPose = this::sendLatestPose;
@@ -471,7 +475,8 @@ final class HostSpatialTracker {
             motionDiagnostics.packet();
             // One protobuf pass yields both descriptors and the pose.
             Event.Motion motion = MotionCodec.INSTANCE.inspect(packet,
-                atArrival == null ? -1 : atArrival.service, discoveredServices);
+                atArrival == null ? -1 : atArrival.service, discoveredServices,
+                atArrival == null ? null : timeline, now);
             if (!discoveredServices.isEmpty()) {
                 for (int i = 0; i < discoveredServices.size(); i++) {
                     MotionCodec.SensorService s = discoveredServices.get(i);
@@ -494,9 +499,9 @@ final class HostSpatialTracker {
             }
             if (motion == null || atArrival == null || !atArrival.accept(subscription, motion.getService())) return;
             if (poses == 0) {
-                boolean fromDevice = selectFactory(atArrival.service);
+                factoryStream = selectFactory(atArrival.service);
                 if (subscriptionBasis != null) {
-                    android.util.Log.w(TAG, fromDevice
+                    android.util.Log.w(TAG, factoryStream
                         ? "stage=axes source=devmotion6-h2h" : "stage=axes source=pro-default");
                 }
             }
@@ -515,7 +520,17 @@ final class HostSpatialTracker {
 
             List<Double> calMatrix = subscriptionBasis != null ? subscriptionBasis : matrix;
             if (forwarding && calMatrix != null) {
-                headTracker.update(motion.getOrientation(), calMatrix, now, poseVector);
+                // Keep the arrival clock for Binder freshness. Only the tracker uses
+                // sensor deltas. No estimate of the receiver's absolute buffer depth.
+                boolean timed = factoryStream && timeline.getSynchronizedClock();
+                long sampled = timed ? timeline.getSampleMs() : now;
+                double budget = timed && !timeline.getDiscontinuity() && audioRoute
+                    && spatialNativeActive ? 40.0 + (now - sampled) : 0.0;
+                headTracker.update(latest, calMatrix, sampled, poseVector, budget);
+                if (headTracker.getPredictionMs() > 0) predicted++;
+                if (factoryStream && (poses == 128 || poses % 3000 == 0))
+                    android.util.Log.w(TAG, "stage=clock reports=" + poses + " predicted=" + predicted
+                        + " " + timeline.summary());
                 motionDiagnostics.vectorReady();
                 post = pendingPose.publish(now, session, poseVector);
             }
@@ -531,19 +546,41 @@ final class HostSpatialTracker {
         if (SystemClock.elapsedRealtime() - sample.captured > 250L) return;
         String addr = bridge.boundAddress();
         if (addr.isEmpty() || spatialClient == null) return;
+        if ("shennong".equals(android.os.Build.DEVICE)) protectDolbyPole(sample.vector);
         boolean accepted = spatialClient.sendPose(
             addr,
             sample.captured,
             poseSequence.incrementAndGet(),
             sample.vector
         );
-        if (!accepted && forwarding && generation == session) {
+        // A stale sample rejected after a slow round trip is not loss of the owner.
+        // A sustained failure still trips the host's independent pose watchdog.
+        if (!accepted && forwarding && generation == session
+                && SystemClock.elapsedRealtime() - sample.captured <= 250L) {
             handler.post(() -> {
                 if (forwarding && generation == session) {
                     stopMotion("Tracking interrupted");
                 }
             });
         }
+    }
+
+    // Both Xiaomi Dolby paths reconstruct q and call asinf(2*(w*x-y*z))
+    // without clamping. At a pole |w|=|x| and |y|=|z|. Nudge the angle
+    // off the singularity, preserving the axis and never changing the tracker.
+    static void protectDolbyPole(float[] v) {
+        double x=v[0], y=v[1], z=v[2];
+        double n2=x*x+y*y+z*z;
+        if (n2 < 2.44 || Math.abs(Math.abs(y)-Math.abs(z)) > .006) return;
+        double angle=Math.sqrt(n2);
+        // w = cos(angle/2), |qx| = |x| * sin(angle/2) / angle.
+        double pole=2*Math.atan2(angle, Math.abs(x));
+        double margin=.0035;
+        if (Math.abs(angle-pole) >= margin) return;
+        if (x*y*z < 0 && Math.abs(x) > .006) return;
+        double safe = angle > pole && pole+margin <= Math.PI ? pole+margin : pole-margin;
+        double scale=safe/angle;
+        for (int i=0;i<3;i++) v[i]=(float)(v[i]*scale);
     }
 
     // Internal state machine (runs on handler, with blocking motion setup offloaded to setupWorker)
@@ -746,6 +783,7 @@ final class HostSpatialTracker {
     private void recenter() {
         synchronized (motionLock) {
             if (!forwarding || latest == null || SystemClock.elapsedRealtime() - latestAt > 250L) return;
+            pendingPose.clear();
             headTracker.recenter(latest);
         }
         bridge.onHostMessage(HubWire.MSG_SPATIAL_RECENTERED, "");
@@ -792,6 +830,9 @@ final class HostSpatialTracker {
                 poses = 0;
                 motionDiagnostics.reset();
                 motionAckError = 0L;
+                timeline.reset();
+                predicted = 0;
+                factoryStream = false;
                 subscription = new MotionResume.Attempt(service, quick);
             }
             return true;

@@ -14,9 +14,17 @@ public final class SystemPoseBridgeTest {
         int id=221, mode=1, reads, writes, reject;
         boolean ignore, badMode, changeOnGet, inactive;
         int activeChecks;
+        Runnable duringOutput;
         public boolean active() { activeChecks++; return !inactive; }
         byte[] pose;
-        public int output(String address) { return address.equals(target) ? id : 0; }
+        public int output(String address) {
+            if (duringOutput!=null) {
+                Runnable call=duringOutput;
+                duringOutput=null;
+                call.run();
+            }
+            return address.equals(target) ? id : 0;
+        }
         public void get(int key,byte[] data) {
             check(key==3 && data.length==2);
             data[0]=(byte)(badMode?0:1);
@@ -139,6 +147,25 @@ public final class SystemPoseBridgeTest {
     }
     @org.junit.Test public void playbackAndRouteChanges() throws Exception {
         try { test(); } finally { b.close(); }
+    }
+
+    @org.junit.Test public void latestDuringRouteCheckIsWrittenOnce() throws Exception {
+        try {
+            b.route("a",true);
+            f.duringOutput=() -> {
+                for (int i=1;i<=3;i++) {
+                    now+=20;
+                    b.send(i*.25f,0,0,now);
+                }
+            };
+            b.send(.1f,0,0,now);
+            flush(); flush();
+            check(f.writes==2 && b.tracking());
+            check(ByteBuffer.wrap(f.pose).order(ByteOrder.LITTLE_ENDIAN).getFloat(12)==.75f);
+            f.duringOutput=() -> b.playback(false);
+            step();
+            check(!b.tracking() && f.mode==1);
+        } finally { b.close(); }
     }
 
     @org.junit.Test public void shortPauseCanResetModeWithoutChangingOutput() throws Exception {
