@@ -54,6 +54,9 @@ class MotionTimeline {
     private var previousPose:Quaternion? = null
     private var anchorTicks = 0L
     private var anchorMs = 0L
+    private var beforePrior = 0.0
+    private var priorSpan = 0L
+    private var priorTicks = 0L
     private var intervals = 0
     private var msPerTick = 0.0
     private var mapped = 0.0
@@ -61,10 +64,22 @@ class MotionTimeline {
     private var synced = 0
     private var skipped = 0
     private var breaks = 0
+    private var sideChanges = 0
+    private var gaps = 0
+    private var rateBreaks = 0
+    private var repaired = 0
     private var maxLag = 0L
 
     fun reset() {
         arrival = -1L
+        beforePrior = 0.0
+        priorSpan = 0
+        priorTicks = 0
+        intervals = 0
+        sideChanges = 0
+        gaps = 0
+        rateBreaks = 0
+        repaired = 0
         previousPose = null
         msPerTick = 0.0
         sampleMs = 0L
@@ -78,7 +93,8 @@ class MotionTimeline {
     }
 
     /** Aggregate diagnostics only. Do not log poses, report identifiers or timestamps. */
-    fun summary() = "synced=$synced filtered=$skipped breaks=$breaks ticksPerMs=${if (msPerTick > 0.0) (1.0 / msPerTick).roundToLong() else 0L} maxLagMs=$maxLag"
+    fun summary() = "synced=$synced filtered=$skipped breaks=$breaks ticksPerMs=${if (msPerTick > 0.0) (1.0 / msPerTick).roundToLong() else 0L} maxLagMs=$maxLag" +
+        " sideChanges=$sideChanges gaps=$gaps rateBreaks=$rateBreaks paired=$repaired"
 
     internal fun accept(now:Long, stamp:Long, seq:Int, ear:Int, pose:Quaternion? = null):Boolean {
         val gap = now - arrival
@@ -102,7 +118,9 @@ class MotionTimeline {
             val span = now - anchorMs
             // Average elapsed time, not frequency. A delayed arrival lengthens
             // one window and shortens the next by the same amount.
-            val scale = span.toDouble() / (stamp - anchorTicks)
+            val beforeUpdate = msPerTick
+            val tickSpan = stamp - anchorTicks
+            val scale = span.toDouble() / tickSpan
             if (span !in 80L..640L || scale <= 0.0) {
                 discontinuity = true
             } else {
@@ -110,8 +128,25 @@ class MotionTimeline {
                 else if (abs(msPerTick / scale - 1.0) <= 0.2) {
                     msPerTick += (scale - msPerTick) * (if (synchronizedClock) 0.125 else 0.5)
                     synchronizedClock = true
-                } else discontinuity = true
+                } else {
+                    // A late boundary lengthens one span and shortens its neighbour.
+                    // Test their sum only after lock and only for opposite errors.
+                    val paired = (span + priorSpan).toDouble() / (tickSpan.toDouble() + priorTicks)
+                    if (synchronizedClock && beforePrior>0 && priorTicks > 0 &&
+                        (span - tickSpan * msPerTick) * (priorSpan - priorTicks * msPerTick) < 0 &&
+                        abs(msPerTick / paired - 1.0) <= 0.05) {
+                        // Undo the update contaminated by the shared boundary.
+                        msPerTick = beforePrior + 0.125 * (paired - beforePrior)
+                        repaired++
+                    } else {
+                        if (synchronizedClock) rateBreaks++
+                        discontinuity = true
+                    }
+                }
             }
+            beforePrior = beforeUpdate
+            priorSpan = span
+            priorTicks = tickSpan
             intervals = 0
         }
         if (!discontinuity && synchronizedClock) {
@@ -123,7 +158,12 @@ class MotionTimeline {
                 discontinuity = true
         }
         if (discontinuity) {
-            if (arrival >= 0 && (synchronizedClock || side != ear || gap > 120)) breaks++
+            if (arrival >= 0 && (synchronizedClock || side != ear || gap > 120)) {
+                breaks++
+                if (side != ear) sideChanges++
+                if (gap > 120) gaps++
+            }
+            priorTicks = 0
             msPerTick = 0.0
             intervals = 0
             synchronizedClock = false

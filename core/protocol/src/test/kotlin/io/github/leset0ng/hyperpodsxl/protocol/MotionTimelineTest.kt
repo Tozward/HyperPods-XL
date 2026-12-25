@@ -136,4 +136,33 @@ class MotionTimelineTest {
         assertTrue(t.accept(1000, 0, 0, 2))
         assertEquals(1000L, t.sampleMs)
     }
+
+    @Test fun boundedDeliveryBurstDoesNotBreakAnEstablishedSensorClock() {
+        val t = MotionTimeline()
+        repeat(60) { i ->
+            val arrival = if (i == 24 || i == 25) 505L else 20L * i
+            assertTrue(t.accept(arrival, 1000000L + 20000L*i, i, 1))
+            assertTrue(t.sampleMs <= arrival)
+            if (i>=16) assertTrue(t.synchronizedClock, "lost clock at $i")
+        }
+        assertTrue(t.summary().contains("paired=1"))
+        t.reset()
+        assertTrue(t.summary().contains("paired=0"))
+    }
+
+    @Test fun trueRateChangeAndPauseStillBreakLock() {
+        for (gap in listOf(true,false)) {
+            val t = MotionTimeline()
+            repeat(41) { i ->
+                assertTrue(t.accept(20L*i, 1000000L+20000L*i, i, 1))
+            }
+            assertTrue(t.synchronizedClock)
+            for (i in 41..48) {
+                val now = 20L*i + if (gap) 200 else 0
+                val ticks = 1000000L+20000L*i + if (gap) 0 else (i-40)*10000
+                assertTrue(t.accept(now,ticks,i,1))
+            }
+            assertFalse(t.synchronizedClock)
+        }
+    }
 }
