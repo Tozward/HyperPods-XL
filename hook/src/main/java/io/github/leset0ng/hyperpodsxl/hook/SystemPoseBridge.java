@@ -137,10 +137,12 @@ public final class SystemPoseBridge implements AutoCloseable {
         float a,b,c;
         long at;
         String target;
+        boolean resuming;
         synchronized (this) {
             if (generation != epoch || paused) return;
             queued=false;
-            if (resumeAt != 0 && clock.getAsLong()-captured > RESUME_MAX_MS) return;
+            resuming = resumeAt != 0;
+            if (resuming && clock.getAsLong()-captured > RESUME_MAX_MS) return;
             a=x; b=y; c=z; at=captured; target=address;
         }
         long now=clock.getAsLong();
@@ -150,7 +152,8 @@ public final class SystemPoseBridge implements AutoCloseable {
             int current=port.output(target);
             if (current <= 0 || (output != 0 && current != output))
                 throw new IllegalStateException("route");
-            boolean checking = output == 0 || now >= checkAt;
+            // The effect may revert to FIXED even if a short pause kept the same output.
+            boolean checking = resuming || output == 0 || now >= checkAt;
             if (checking && !port.active()) throw new IllegalStateException("inactive");
             if (output == 0) {
                 output=current;
