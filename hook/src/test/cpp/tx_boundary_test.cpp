@@ -1,5 +1,6 @@
 // C++20 host regression. Link with aeld_packet.cpp and aeld_source.cpp.
 #include "aeld_source.h"
+#include "aeld_timing.h"
 #include "hidl_recovery.h"
 #include <algorithm>
 #include <cassert>
@@ -175,6 +176,26 @@ int main() {
     interrupt=At::never;
     assert(s.step()==Result::kSent && encoded==1);
     std::puts("bounded partial read recovery, prolonged starvation, legacy pacing PASS");
+    TimingWindow stats;
+    stats.pcm(0,1920); stats.pcm(960,1920); stats.pcm(960,960);
+    assert(stats.emptyReads==1 && stats.partialReads==1);
+    uint64_t last=0;
+    for (uint64_t t : {10000,30000,62100,82100}) stats.packet(t,last);
+    assert(stats.packetGap==32100 && stats.packetGapEnd==62100 && stats.latePackets==1);
+    last=0; stats.packet(500000,last);
+    assert(stats.packetGapEnd==62100 && stats.latePackets==1);
+    s.reset();
+    s.source.center_ticks(true);
+    for (unsigned i=0; i<1000000; i++) {
+        bool partial = i%997==17;
+        interrupt=partial ? At::short_read : At::never;
+        // Alternate 7 and 13 ms timer intervals. Inject isolated half reads.
+        auto status=s.step(i%2 ? 7000 : 13000);
+        assert(status==(partial ? Result::kNeedPcm : Result::kSent));
+        assert(encoded==i+1-partial);
+    }
+    assert(submitted==1000000 && accepted==500000 && rejected==0);
+    std::puts("1000000 ticks with jitter and isolated short reads, AU order and RTP continuity PASS");
     test_late();
     std::puts("early callbacks before 30ms, real 2ms slices and completion at 29990us PASS");
 }

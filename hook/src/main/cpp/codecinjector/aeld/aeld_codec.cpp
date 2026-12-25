@@ -130,6 +130,7 @@ uint32_t measure_read(uint8_t* pcm, uint32_t size) {
     const auto elapsed = TimingWindow::span(now_us(), start);
     window.timing.read = std::max(window.timing.read, elapsed);
     window.timing.readSlow += elapsed > 5000;
+    window.timing.pcm(n, size);
     return n;
 }
 
@@ -188,10 +189,12 @@ void report_window() {
         __android_log_print(ANDROID_LOG_WARN, "HyperPods-Audio",
             "stage=aeld event=deadline tid=%d endUs=%llu tickGapUs=%u packetGapUs=%u callbackUs=%u "
             "readUs=%u encodeUs=%u allocUs=%u enqueueUs=%u ticksOver15=%u packetsOver30=%u "
-            "callbacksOver10=%u readsOver5=%u writesOver5=%u maxBurst=%u",
+            "callbacksOver10=%u readsOver5=%u writesOver5=%u maxBurst=%u "
+            "emptyReads=%u partialReads=%u packetGapEndUs=%llu",
             w.worker, (unsigned long long)end, t.tickGap, t.packetGap, t.callback,
             t.read, t.encode, t.allocate, t.enqueue, t.lateTicks, t.latePackets, t.slow,
-            t.readSlow, t.writeSlow, t.maxBurst);
+            t.readSlow, t.writeSlow, t.maxBurst, t.emptyReads, t.partialReads,
+            (unsigned long long)t.packetGapEnd);
     });
     packets.hold_us = packets.max_hold_us = 0;
     window = {};
