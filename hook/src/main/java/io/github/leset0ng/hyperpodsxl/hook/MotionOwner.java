@@ -53,6 +53,17 @@ final class MotionOwner {
         return state == 1 || (state != 0 && (!valid(self) || !self.equalsIgnoreCase(source)));
     }
 
+    // An explicit idle report permits descriptor discovery, never an ownership claim.
+    synchronized boolean sharedReady(String self, boolean playing) {
+        return sourceAt > 0 && !peerBusy && (state == 0
+                || (playing && state == 2 && !blocked(self)));
+    }
+
+    synchronized boolean mayStream(String self, Integer ownership, boolean playing, long now) {
+        return localIdle(self,ownership) || (playing && state==2 && sourceAt>0
+                && now>=sourceAt && now-sourceAt<=MEDIA_FRESH_MS && !peerBusy && !blocked(self));
+    }
+
     synchronized boolean localIdle(String self, Integer ownership) {
         return !peerBusy && !blocked(self) && (Integer.valueOf(1).equals(ownership)
                 || (ownership==null && single(self)));

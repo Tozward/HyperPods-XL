@@ -36,6 +36,7 @@ import io.github.leset0ng.hyperpodsxl.protocol.BatteryAlerts;
 import io.github.leset0ng.hyperpodsxl.protocol.BatteryLedger;
 import io.github.leset0ng.hyperpodsxl.protocol.CaseThrottle;
 import io.github.leset0ng.hyperpodsxl.protocol.Event;
+import io.github.leset0ng.hyperpodsxl.protocol.SmartRoutingCodec;
 import io.github.leset0ng.hyperpodsxl.protocol.OnDemandRoutingPolicy;
 import io.github.leset0ng.hyperpodsxl.protocol.PreConnectDecision;
 import io.github.leset0ng.hyperpodsxl.protocol.Proximity;
@@ -284,6 +285,8 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
 
                 @Override public void onControlEvent(Event.Control ctrl) {
                     if (host.smartRouting != null) host.smartRouting.onControl(ctrl);
+                    if (host.spatialTracker != null && ctrl.getId()==SmartRoutingCodec.OWNS_CONNECTION_ID)
+                        host.spatialTracker.onMotionRoute(ctrl);
                 }
 
                 @Override public void onConnectedDevices(Event.ConnectedDevices devices) {

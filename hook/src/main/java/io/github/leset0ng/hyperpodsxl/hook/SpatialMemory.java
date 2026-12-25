@@ -107,6 +107,11 @@ final class SpatialMemory extends AudioManager.AudioPlaybackCallback implements 
             schedule();
         }
     }
+    // A2DP can be retired and reopened without the AACP connection changing.
+    void routeLost() {
+        used = !app.isEmpty();
+        handler.removeCallbacks(prepare);
+    }
     void connection() {
         connected=false; used=false;
         handler.removeCallbacks(prepare);
@@ -133,7 +138,9 @@ final class SpatialMemory extends AudioManager.AudioPlaybackCallback implements 
             return;
         }
         if (!worn) return;
-        scheduled=tracker.hasWarm()?handler.post(apply):handler.postDelayed(apply,180);
+        boolean prepared=tracker.hasWarm() || (tracker.spatialMode()==SpatialWire.MODE_FIXED
+                && tracker.cachedService()>0);
+        scheduled=prepared ? handler.post(apply) : handler.postDelayed(apply,180);
     }
     private static String key(String address,String player) {
         if (address==null || address.isEmpty()) return "";
@@ -169,12 +176,11 @@ final class SpatialMemory extends AudioManager.AudioPlaybackCallback implements 
             update(audio.getActivePlaybackConfigurations());
             if (app.isEmpty() || scheduled) return;
             if (!tracker.mayRestore(worn)) {
-                if (tracker.hasWarm()) {
-                    tracker.checkWarm();
-                    if (!rechecked) {
-                        rechecked=true;
-                        scheduled=handler.postDelayed(apply,60);
-                    }
+                boolean warm=tracker.hasWarm();
+                if (warm) tracker.checkWarm();
+                if (!rechecked && (warm || tracker.cachedService()>0)) {
+                    rechecked=true;
+                    scheduled=handler.postDelayed(apply,warm ? 60 : 180);
                 }
                 return;
             }
@@ -183,6 +189,7 @@ final class SpatialMemory extends AudioManager.AudioPlaybackCallback implements 
             if (k.isEmpty()) return;
             int saved=prefs.getInt(k,prefs.getInt(key(device,""),-1));
             if (saved!=SpatialWire.MODE_HEAD_TRACKING) tracker.cancelWarm("different preference");
+            else if (!tracker.automaticRouteReady()) return; // Wait for source/ownership, never claim it.
             // Never override a system-side disable unless an explicit XL OFF for a
             // different player was the reason we left this particular device off.
             if (tracker.spatialMode()==SpatialWire.MODE_OFF && saved>0 &&
