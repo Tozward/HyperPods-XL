@@ -43,7 +43,6 @@ import android.widget.CompoundButton;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.ProgressBar;
 import android.widget.RelativeLayout;
 import android.widget.SeekBar;
 import android.widget.Spinner;
@@ -799,8 +798,9 @@ final class NativeControlPanelAdapter {
         if (visibilityChanged) row.setVisibility(View.VISIBLE);
         int rawMode = confirmedSpatialMode();
         boolean known = rawMode >= SpatialWire.MODE_OFF && rawMode <= SpatialWire.MODE_HEAD_TRACKING;
-        boolean waiting = spatialRequest != null && spatialRequest.address.equalsIgnoreCase(panel.address);
-        boolean enabled = known && spatialReady() && !preferences.getBoolean("panel_spatial_pending", false);
+        boolean enabled = known && spatialReady();
+        boolean waiting = enabled && (preferences.getBoolean("panel_spatial_pending", false) ||
+            (spatialRequest != null && spatialRequest.address.equalsIgnoreCase(panel.address)));
         row.updateMenuState(known ? rawMode : SpatialWire.MODE_OFF,
             preferences.getBoolean("panel_spatial_calibrated", false), enabled, waiting,
             mode -> requestSpatial(panel, row, mode));
@@ -2196,19 +2196,95 @@ final class NativeControlPanelAdapter {
         void onSelect(int mode);
     }
 
+    /** Keep the confirmed value in place while the hub switches modes.
+     * Only the menu affordance animates, including for a switch initiated outside the panel. */
+    private static final class ModeIndicator extends View implements ValueAnimator.AnimatorUpdateListener {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private ValueAnimator pulse;
+        private boolean pending;
+        private boolean visible;
+
+        ModeIndicator(Context context) {
+            super(context);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        }
+
+        void update(boolean pending, int tint) {
+            if (this.pending == pending && paint.getColor() == tint) return;
+            this.pending = pending;
+            paint.setColor(tint);
+            syncAnimation();
+            invalidate();
+        }
+
+        @Override public void onVisibilityAggregated(boolean isVisible) {
+            super.onVisibilityAggregated(isVisible);
+            visible = isVisible;
+            syncAnimation();
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            visible = false;
+            syncAnimation();
+            super.onDetachedFromWindow();
+        }
+
+        private void syncAnimation() {
+            if (visible && pending && ValueAnimator.areAnimatorsEnabled()) {
+                if (pulse != null) return;
+                pulse = ValueAnimator.ofFloat(0f, 1f);
+                pulse.setDuration(1000L);
+                // A lost hub event must not keep drawing indefinitely.
+                pulse.setRepeatCount((int) (PanelSpatialRequest.TIMEOUT_MS / 1000L) - 1);
+                pulse.setInterpolator(null);
+                pulse.addUpdateListener(this);
+                pulse.start();
+            } else if (pulse != null) {
+                pulse.cancel();
+                pulse = null;
+            }
+        }
+
+        @Override public void onAnimationUpdate(ValueAnimator animator) { invalidate(); }
+
+        @Override protected void onDraw(Canvas canvas) {
+            float x = getWidth() * .5f, y = getHeight() * .5f;
+            float u = Math.min(getWidth(), getHeight()) / 18f;
+            if (!pending) {
+                paint.setStrokeWidth(1.65f * u);
+                for (int sign = -1; sign <= 1; sign += 2) {
+                    float base = y + sign * 2f * u, tip = y + sign * 5f * u;
+                    canvas.drawLine(x - 3.25f * u, base, x, tip, paint);
+                    canvas.drawLine(x, tip, x + 3.25f * u, base, paint);
+                }
+                return;
+            }
+            int alpha = paint.getAlpha();
+            int direction = getLayoutDirection() == LAYOUT_DIRECTION_RTL ? -1 : 1;
+            for (int i = 0; i < 3; i++) {
+                float phase = pulse == null || !pulse.isRunning() ? 0f : pulse.getAnimatedFraction() - i * .18f;
+                float weight = .5f + .5f * (float) Math.cos(phase * 2 * Math.PI);
+                paint.setAlpha(Math.round(alpha * (.38f + .62f * weight)));
+                canvas.drawCircle(x + direction * (i - 1) * 5.5f * u, y, (1.4f + .55f * weight) * u, paint);
+            }
+            paint.setAlpha(alpha);
+        }
+    }
+
     private final class PanelToggleRow extends LinearLayout {
         private final TextView iconView;
         private final TextView labelView;
         private final CompoundButton switchView;
         private final Spinner modeSpinner;
-        private final ProgressBar modeProgress;
+        private final ModeIndicator modeIndicator;
         private final ArrayAdapter<String> spinnerAdapter;
         private int accentColor = 0xFF3482FF;
         private int mutedColor = 0x99808080;
         private int titleColor = Color.WHITE;
         private int menuTint = 0x99808080;
         private boolean checked;
-        private int currentMode;
+        private int currentMode = -1;
         private boolean calibrated;
         private boolean updatingSpinner;
         private String openedFor;
@@ -2245,13 +2321,19 @@ final class NativeControlPanelAdapter {
 
             if (menuMode) {
                 switchView = null;
-                modeProgress = new ProgressBar(context, null, android.R.attr.progressBarStyleSmall);
-                modeProgress.setIndeterminate(true);
-                modeProgress.setIndeterminateTintList(ColorStateList.valueOf(accentColor));
-                modeProgress.setVisibility(GONE);
-                int size = Math.round(20f * density);
-                addView(modeProgress, new LayoutParams(size, size));
+                setContentDescription(labelView.getText());
+                setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE);
+                iconView.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+                labelView.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+                if (title instanceof TextView tv) labelView.setTypeface(tv.getTypeface());
                 modeSpinner = createMiuixSpinner(context);
+                // Retain the host's MIUIX popup, but use a single trailing indicator
+                // even on hosts whose fallback spinner normally draws a Material arrow.
+                modeSpinner.setBackgroundColor(Color.TRANSPARENT);
+                modeSpinner.setPadding(0, 0, 0, 0);
+                modeSpinner.setMinimumWidth(0);
+                modeSpinner.setFocusable(false);
+                modeSpinner.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
                 int dropdownLayout = resourceId(this, "miuix_appcompat_simple_spinner_dropdown_item", "layout");
                 if (dropdownLayout == 0) dropdownLayout = android.R.layout.simple_spinner_dropdown_item;
                 String[] labels = {
@@ -2271,15 +2353,15 @@ final class NativeControlPanelAdapter {
 
                     @Override
                     public View getView(int position, View convertView, ViewGroup parent) {
-                        View view = super.getView(position, convertView, parent);
-                        View text = view.findViewById(android.R.id.text1);
-                        if (text instanceof TextView tv) {
-                            tv.setTextColor(menuTint);
-                            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-                            tv.setSingleLine(true);
-                            tv.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-                        }
-                        return view;
+                        TextView value = convertView instanceof TextView tv ? tv : new TextView(parent.getContext());
+                        value.setText(getItem(position));
+                        value.setTextColor(menuTint);
+                        value.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+                        value.setSingleLine(true);
+                        value.setMaxWidth(dp(value, 122));
+                        value.setEllipsize(TextUtils.TruncateAt.END);
+                        value.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+                        return value;
                     }
                 };
                 spinnerAdapter.setDropDownViewResource(dropdownLayout);
@@ -2303,6 +2385,10 @@ final class NativeControlPanelAdapter {
                 modeSpinner.post(() -> updatingSpinner = false);
                 addView(modeSpinner, new LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                modeIndicator = new ModeIndicator(context);
+                LayoutParams indicatorLp = new LayoutParams(dp(this, 18), dp(this, 18));
+                indicatorLp.setMarginStart(dp(this, 5));
+                addView(modeIndicator, indicatorLp);
 
                 setOnClickListener(clicked -> {
                     if (!isEnabled() || !isAttachedToWindow()) return;
@@ -2310,7 +2396,7 @@ final class NativeControlPanelAdapter {
                     modeSpinner.performClick();
                 });
             } else {
-                modeProgress = null;
+                modeIndicator = null;
                 modeSpinner = null;
                 spinnerAdapter = null;
                 switchView = createSystemSwitch(context);
@@ -2429,17 +2515,27 @@ final class NativeControlPanelAdapter {
 
         void updateMenuState(int mode, boolean calibrated, boolean enabled, boolean pending,
                 ModeSelectHandler handler) {
-            this.currentMode = mode;
+            // A transition to head tracking can briefly publish Fixed.
+            // Keep the last settled choice until the operation finishes.
+            if (!pending || currentMode < 0) currentMode = mode;
             this.calibrated = calibrated;
             if (handler != null) this.modeHandler = handler;
             setEnabled(enabled && !pending);
             setClickable(enabled && !pending);
             modeSpinner.setEnabled(enabled && !pending);
-            modeSpinner.setVisibility(pending ? GONE : VISIBLE);
-            modeProgress.setVisibility(pending ? VISIBLE : GONE);
+            String confirmed = spinnerAdapter.getItem(currentMode);
+            String description = confirmed;
+            if (pending) {
+                if (spatialRequest != null && spatialRequest.target != currentMode) {
+                    description += " → " + spinnerAdapter.getItem(spatialRequest.target);
+                }
+                description += "…";
+            }
+            if (!TextUtils.equals(getStateDescription(), description)) setStateDescription(description);
+            modeIndicator.update(pending, pending ? accentColor : mutedColor);
             float targetAlpha = (enabled || pending) ? 1.0f : DISABLED_ALPHA;
             if (getAlpha() != targetAlpha) setAlpha(targetAlpha);
-            boolean active = mode != SpatialWire.MODE_OFF;
+            boolean active = currentMode != SpatialWire.MODE_OFF;
             int tint = active ? accentColor : mutedColor;
             iconView.setTextColor(tint);
             if (menuTint != tint) {
