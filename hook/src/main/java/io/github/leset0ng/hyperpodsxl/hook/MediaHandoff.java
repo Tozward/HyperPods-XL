@@ -8,12 +8,13 @@ package io.github.leset0ng.hyperpodsxl.hook;
 final class MediaHandoff {
     static final long MAX_WAIT_MS = 2400;
     private boolean closing;
-    private boolean closeAccepted;
+    private long acceptedAt = -1;
     private long requested = -1;
     private boolean automatic;
 
     synchronized void reset() {
-        closing = closeAccepted = false;
+        closing = false;
+        acceptedAt = -1;
         requested = -1;
     }
 
@@ -22,21 +23,28 @@ final class MediaHandoff {
 
     synchronized boolean beginRelease() {
         requested = -1;
-        boolean initiate = !closing || !closeAccepted;
+        // A failed disconnect may itself trigger another peer-yield event.
+        if (closing) return false;
         closing = true;
-        return initiate;
+        return true;
     }
 
-    synchronized void releaseResult(boolean accepted) {
-        closeAccepted = accepted;
+    synchronized void releaseResult(boolean accepted, long now) {
+        if (closing) acceptedAt = accepted ? now : -1;
     }
 
-    // Reissue only a rejected release, once per new user claim.
+    // DISCONNECTING -> CONNECTED aborted a release. Don't replay the stale claim.
+    synchronized void releaseAborted() {
+        acceptedAt = requested = -1;
+    }
+
+    // A successful binder return is not a disconnect. Only a fresh claim can
+    // reissue a rejected or stalled release. No timer reopens the old stream.
     synchronized boolean awaitClose(long now, boolean auto) {
         boolean fresh = requested < 0 || now - requested > MAX_WAIT_MS;
         if (fresh) requested = now;
         automatic = fresh ? auto : automatic && auto;
-        return fresh && !closeAccepted;
+        return fresh && (acceptedAt < 0 || now - acceptedAt > MAX_WAIT_MS);
     }
 
     static final int NONE = 0, AUTO = 1, EXPLICIT = 2;

@@ -106,6 +106,7 @@ final class HostSmartRouting {
     private boolean audioStateKnown;
     private boolean audioReady;
     private int wearCount = -1;
+    private long playBeforeWear = -1;
     private boolean lastKnownOutOfEar;
     private long screenOnPreWarmUntil;
     private long yieldCooldownUntil;
@@ -152,6 +153,7 @@ final class HostSmartRouting {
                 } else if (state == BluetoothProfile.STATE_DISCONNECTED) {
                     audioStateKnown = true;
                     audioReady = false;
+                    retryClaim = false;
                     onAudioRouteDisconnected();
                 }
             } else if (ACTIVE_DEVICE_CHANGED.equals(action)) {
@@ -290,6 +292,7 @@ final class HostSmartRouting {
                 peersSeen = false;
                 lastKnownOutOfEar = (wearCount == 0);
                 wearCount = -1;
+                playBeforeWear = -1;
                 applyBanner(yieldBanner.onReclaimedOrDisconnected());
                 yieldCooldownUntil = 0L;
                 takeOverGraceUntil = 0L;
@@ -363,6 +366,12 @@ final class HostSmartRouting {
             wearCount = event.getInEarCount();
             if (wearCount > 0) {
                 lastKnownOutOfEar = false;
+                long play = playBeforeWear;
+                playBeforeWear = -1;
+                if (previous == 0 && recentMediaStart(play, SystemClock.elapsedRealtime(), hostAudioScore)
+                        && isActive() && isYieldedToPeer()) {
+                    evaluateDebouncedPlayback();
+                }
                 if (lidStealthPreWarm && canOperate() && !isAudioConnected() && !isYieldedToPeer()
                         && !policy.isRemoteCallActive(localBluetoothMac())
                         && !PopupDriver.hasCompetingBluetoothOutput(context, bridge.boundAddress())) {
@@ -601,6 +610,12 @@ final class HostSmartRouting {
             int prevScore = hostAudioScore;
             int normalizedScore = Math.max(audioScore, SmartRoutingCodec.SCORE_IDLE);
             hostAudioScore = normalizedScore;
+            // Wearing can follow the playback edge. Never replay old background
+            // activity, or claim on wearing alone.
+            playBeforeWear = wearCount == 0 && isYieldedToPeer() && isActive()
+                    && "shennong".equals(Build.DEVICE) && Build.VERSION.SDK_INT == 37
+                    && prevScore < SmartRoutingCodec.SCORE_MEDIA && normalizedScore == SmartRoutingCodec.SCORE_MEDIA
+                    ? SystemClock.elapsedRealtime() : -1;
             if (normalizedScore >= SmartRoutingCodec.SCORE_HIJACK_MIN) manualSelection.clear();
             boolean streaming = normalizedScore >= SmartRoutingCodec.SCORE_HIJACK_MIN;
             if (isActive()) {
@@ -638,6 +653,11 @@ final class HostSmartRouting {
                 triggerAutoTakeOver(highPriorityCallOrRing);
             }
         });
+    }
+
+    static boolean recentMediaStart(long play, long now, int score) {
+        return play >= 0 && now >= play && now - play <= TAKEOVER_AUDIO_SOURCE_GRACE_MS
+                && score == SmartRoutingCodec.SCORE_MEDIA;
     }
 
     private boolean isPlaybackTakeOverEligible(int audioScore) {
@@ -899,6 +919,7 @@ final class HostSmartRouting {
         boolean claim = actions.contains(SmartRoutingAction.ConnectAudio.INSTANCE);
         if (claim || actions.contains(SmartRoutingAction.DisconnectAudio.INSTANCE)) {
             routeRevision++;
+            playBeforeWear = -1;
             retryClaim = false;
         }
         long revision = routeRevision;
@@ -965,8 +986,14 @@ final class HostSmartRouting {
                         try { Thread.sleep(CONNECT_AFTER_HIJACK_MS); } catch (InterruptedException ignored) {}
                     }
                     if (!currentBatch(epoch, addr) || revision != routeRevision) return;
-                    if (spatialClient == null || !spatialClient.setAudioRoute(addr, true, automaticMedia)) {
+                    var result = spatialClient == null ? null : spatialClient.requestAudioRoute(addr, true, automaticMedia);
+                    if (result == null || !result.getBoolean("ok")) {
                         claimFailed(epoch, revision, addr);
+                    } else if (result.getBoolean("awaitDisconnect")) {
+                        // A queued release is not proof that the old A2DP link can be reused.
+                        onMain(() -> {
+                            if (currentBatch(epoch, addr) && revision == routeRevision && isAudioConnected()) retryClaim = true;
+                        });
                     }
                 }
             }

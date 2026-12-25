@@ -243,11 +243,15 @@ final class SpatialBridgeClient {
     }
 
     boolean setAudioRoute(String address, boolean connect, boolean autoMedia) {
-        if (address == null || address.isEmpty()) return false;
+        return requestAudioRoute(address, connect, autoMedia).getBoolean("ok", false);
+    }
+
+    Bundle requestAudioRoute(String address, boolean connect, boolean autoMedia) {
+        if (address == null || address.isEmpty()) return failed("Missing device");
         Bundle extra = new Bundle();
         extra.putBoolean("connect", connect);
         extra.putBoolean("autoMedia", autoMedia);
-        return request(SpatialWire.AUDIO_ROUTE, address, extra).getBoolean("ok", false);
+        return request(SpatialWire.AUDIO_ROUTE, address, extra);
     }
 
     void volumeOwnership(String address, boolean owned) {

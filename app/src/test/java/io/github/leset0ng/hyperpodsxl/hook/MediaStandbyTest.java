@@ -46,4 +46,12 @@ public class MediaStandbyTest {
         assertTrue(reclaim.contains(SmartRoutingAction.ClaimedAudio.INSTANCE));
         assertFalse(retain(policy.snapshot(LOCAL),301,301));
     }
+    @Test public void onlyRecentMediaEdgesQualifyOnWearing() {
+        assertTrue(HostSmartRouting.recentMediaStart(100, 1600, 301));
+        assertFalse(HostSmartRouting.recentMediaStart(100, 1601, 301));
+        assertFalse(HostSmartRouting.recentMediaStart(-1, 0, 301));
+        assertFalse(HostSmartRouting.recentMediaStart(100, 99, 301));
+        for (int score : new int[]{100, 201, 401, 501})
+            assertFalse(HostSmartRouting.recentMediaStart(100, 200, score));
+    }
 }

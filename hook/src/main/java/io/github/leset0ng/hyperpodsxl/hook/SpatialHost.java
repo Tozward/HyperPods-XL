@@ -626,6 +626,8 @@ final class SpatialHost extends Binder {
         if (operation == SpatialWire.AUDIO_ROUTE) {
             boolean connect = request.getBoolean("connect", true);
             boolean mediaYield = !connect && request.getBoolean("keepHandsFree", false);
+            // Even a retained idle transport has lost permission to push volume.
+            if (mediaYield) setVolumeOwned(false);
             if (mediaYield && !handoff.closing() && unusedMediaLink && !playbackActive && profile != null) {
                 try {
                     BluetoothDevice device = adapter.getRemoteDevice(target);
@@ -636,7 +638,9 @@ final class SpatialHost extends Binder {
                 } catch (RuntimeException ignored) { /* Close the uncertain stream. */ }
             }
             boolean ok = setAudioRoute(target, connect, mediaYield, request.getBoolean("autoMedia", false));
-            return status(ok, ok ? 0 : R.string.hook_audio_request_failed);
+            Bundle result = status(ok, ok ? 0 : R.string.hook_audio_request_failed);
+            if (ok && connect && handoff.closing()) result.putBoolean("awaitDisconnect", true);
+            return result;
         }
         if (operation == SpatialWire.AUDIO_GATE) {
             int mode = request.getInt("mode", SpatialWire.GATE_ALLOW);
@@ -704,7 +708,7 @@ final class SpatialHost extends Binder {
                     boolean retry = handoff.awaitClose(SystemClock.elapsedRealtime(), autoMedia);
                     if (retry && current != BluetoothProfile.STATE_DISCONNECTING) {
                         boolean accepted = closeMedia(device);
-                        handoff.releaseResult(accepted);
+                        handoff.releaseResult(accepted, SystemClock.elapsedRealtime());
                         if (!accepted) {
                             handoff.cancelClaim();
                             return false;
@@ -733,7 +737,7 @@ final class SpatialHost extends Binder {
                 // The native encoder belongs to the active output, not to every paired device.
                 if (isBoundDeviceActive(device)) BluetoothAudioNative.retirePeerStream();
                 boolean accepted = current == BluetoothProfile.STATE_DISCONNECTING || closeMedia(device);
-                handoff.releaseResult(accepted);
+                handoff.releaseResult(accepted, SystemClock.elapsedRealtime());
                 android.util.Log.w("XL-Route22", "peerYield release A2DP accepted=" + accepted);
                 return accepted;
             }
@@ -922,9 +926,10 @@ final class SpatialHost extends Binder {
             int state = intent.getIntExtra(BluetoothProfile.EXTRA_STATE, -1);
             if (state == BluetoothProfile.STATE_CONNECTED) {
                 recovery.connected();
-                unusedMediaLink = intent.getIntExtra(BluetoothProfile.EXTRA_PREVIOUS_STATE, -1)
-                        == BluetoothProfile.STATE_CONNECTING;
-                pendingVolumeSync = true;
+                int previous = intent.getIntExtra(BluetoothProfile.EXTRA_PREVIOUS_STATE, -1);
+                if (previous == BluetoothProfile.STATE_DISCONNECTING) handoff.releaseAborted();
+                unusedMediaLink = previous == BluetoothProfile.STATE_CONNECTING;
+                pendingVolumeSync = !volumeRelinquished;
             } else if (state == BluetoothProfile.STATE_DISCONNECTED) {
                 pendingVolumeSync = false;
                 avrcpReady = false;
@@ -989,15 +994,19 @@ final class SpatialHost extends Binder {
         }
     }
 
+    private void setVolumeOwned(boolean owned) {
+        volumeRelinquished = !owned;
+        cancelAvrcpVolumeSync();
+        pendingVolumeSync = owned;
+    }
+
     private Bundle onVolumeRequest(Bundle request) {
         BluetoothDevice device = adapter.getRemoteDevice(address);
         if (!config.getBoolean("enabled", false) || !address.equalsIgnoreCase(config.getString("address", ""))) {
             return status(false, 0);
         }
         if (request.containsKey("owned")) {
-            volumeRelinquished = !request.getBoolean("owned");
-            cancelAvrcpVolumeSync();
-            pendingVolumeSync = !volumeRelinquished;
+            setVolumeOwned(request.getBoolean("owned"));
             if (pendingVolumeSync && avrcpReady) scheduleAvrcpVolumeSync(device, PLAYING_SYNC_DELAY_MS);
             return status(true, 0);
         }
