@@ -422,6 +422,7 @@ final class HostSpatialTracker {
             if (automatic && mode==SpatialWire.MODE_HEAD_TRACKING && warmRoute(w.discoveryOnly)) {
                 trackingRequested=true;
                 if (w.claim(addr,SystemClock.elapsedRealtime())) {
+                    synchronized (motionSignal) { motionSignal.notifyAll(); }
                     android.util.Log.w("XL-Warm24","claim");
                     notifyChanged();
                     return;
@@ -860,9 +861,13 @@ final class HostSpatialTracker {
     }
 
     private void awaitDescriptor(long timeoutMs, long opGen, long gen) {
+        awaitDescriptor(timeoutMs, opGen, gen, null);
+    }
+
+    private void awaitDescriptor(long timeoutMs, long opGen, long gen, SpatialWarm idle) {
         long deadline = SystemClock.elapsedRealtime() + timeoutMs;
         synchronized (motionSignal) {
-            while (currentSetup(opGen, gen)) {
+            while (currentSetup(opGen, gen) && (idle == null || !idle.claimed)) {
                 for (MotionCodec.SensorService service : services.values()) {
                     if ("devmotion6".equalsIgnoreCase(service.getName())) return;
                 }
@@ -943,6 +948,29 @@ final class HostSpatialTracker {
         }
     }
 
+    // Preserve packet boundaries. Only an authorized local start can skip
+    // compatibility pacing. A claim can arrive partway through idle discovery.
+    private boolean setupChannel(long op, long gen, boolean immediate, SpatialWarm idle) {
+        for (byte[] packet : MotionCodec.INSTANCE.rtBuddySetup()) {
+            if (!currentSetup(op, gen)) return false;
+            if (!bridge.writeAacp(packet) && immediate) return false;
+            if (!immediate) pauseMotion(150L, idle);
+        }
+        if (!immediate) pauseMotion(800L, idle);
+        return currentSetup(op, gen);
+    }
+
+    private boolean requestServices(long op, long gen, long budget) {
+        return requestServices(op, gen, budget, null);
+    }
+
+    private boolean requestServices(long op, long gen, long budget, SpatialWarm idle) {
+        if (!currentSetup(op, gen) ||
+                !bridge.writeAacp(MotionCodec.INSTANCE.descriptorRequest(++requestSequence))) return false;
+        awaitDescriptor(budget, op, gen, idle);
+        return currentSetup(op, gen);
+    }
+
     private boolean prepareMotion(long opGen) {
         if (active || !bridge.isControlConnected()) return false;
         if (motionOwner.blocked(spatialLocalMac)) {
@@ -978,15 +1006,17 @@ final class HostSpatialTracker {
                         : trackingRequested && memory().stillPlaying() && audio.isMusicActive())) {
                 previous=cachedService();
                 if (previous>0) android.util.Log.w("XL-Warm24","cached descriptor, awaiting new sample");
-                else if (preparing==null && currentSetup(opGen,gen)) {
-                    // The peer may ignore idle discovery until this phone is the
-                    // source. Ask once on the live control link before replaying setup.
-                    if (bridge.writeAacp(MotionCodec.INSTANCE.descriptorRequest(++requestSequence))) {
-                        awaitDescriptor(120L,opGen,gen);
-                        if (!currentSetup(opGen,gen)) return false;
-                        previous=warmService();
-                        android.util.Log.w("XL-Warm24","source descriptor ready="+(previous>0));
+                else if (preparing==null) {
+                    // The peer can ignore discovery until the media handoff
+                    // completes. Allow one descriptor retry, never poll for it.
+                    if (!setupChannel(opGen, gen, true, null) || !requestServices(opGen, gen, 350L)) return false;
+                    previous = warmService();
+                    if (previous == -1) {
+                        if (!requestServices(opGen, gen, 350L)) return false;
+                        previous = warmService();
                     }
+                    android.util.Log.w("XL-Warm24","source descriptor ready="+(previous>0)
+                            +" elapsedMs="+(SystemClock.elapsedRealtime()-motionStartedAt));
                 }
             }
             if (previous > 0 && currentSetup(opGen, gen)) {
@@ -1008,20 +1038,15 @@ final class HostSpatialTracker {
             if (previous>0) {
                 android.util.Log.w("XL-Warm24","fresh sample unavailable, rediscover");
             }
-            for (byte[] setup : MotionCodec.INSTANCE.rtBuddySetup()) {
-                if (!currentSetup(opGen, gen)) return false;
-                bridge.writeAacp(setup);
-                pauseMotion(150L);
-            }
-            // Give the stack time to drain the setup writes before asking for descriptors.
-            pauseMotion(800L);
-            if (!currentSetup(opGen, gen)) return false;
             SpatialWarm w=warm;
+            SpatialWarm interruptible = w!=null && fastPlayback() ? w : null;
+            if (!setupChannel(opGen, gen, false, interruptible)) return false;
             boolean beforeWear=w!=null && !w.worn;
-            if (!bridge.writeAacp(MotionCodec.INSTANCE.descriptorRequest(++requestSequence))) return false;
-            awaitDescriptor(beforeWear ? 350L : 1500L, opGen, gen);
-            if (!currentSetup(opGen, gen)) return false;
-
+            boolean claimed=interruptible!=null && w.claimed;
+            long budget=beforeWear || claimed ? 350L : 1500L;
+            if (!requestServices(opGen, gen, budget, claimed ? null : interruptible)) return false;
+            if (interruptible!=null && w.claimed && warmService()==-1
+                    && !requestServices(opGen, gen, 350L)) return false;
             if (w!=null) return prime(w,gen,beforeWear);
             // First try an ordinary subscription without changing the audio owner.
             // A second pass is permitted only after all candidates failed and a guarded claim succeeded.
@@ -1062,9 +1087,13 @@ final class HostSpatialTracker {
 
     /** Waits out [timeoutMs] while remaining interruptible by cancellation. */
     private void pauseMotion(long timeoutMs) {
+        pauseMotion(timeoutMs, null);
+    }
+
+    private void pauseMotion(long timeoutMs, SpatialWarm idle) {
         long deadline = SystemClock.elapsedRealtime() + timeoutMs;
         synchronized (motionSignal) {
-            while (!closed && active) {
+            while (!closed && active && (idle == null || !idle.claimed)) {
                 long remaining = deadline - SystemClock.elapsedRealtime();
                 if (remaining <= 0L) return;
                 try { motionSignal.wait(remaining); }
