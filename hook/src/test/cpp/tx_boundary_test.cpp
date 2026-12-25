@@ -12,7 +12,7 @@
 using namespace aeld;
 namespace {
 TxBoundary tx;
-enum class At { never, read, render, encode, defer, submit, empty_read, short_read };
+enum class At { never, read, render, encode, defer, submit, empty_read, short_read, retire_encode };
 At interrupt;
 unsigned next_input, rendered, encoded, submitted, rejected, accepted;
 bool rejecting, deferred;
@@ -41,6 +41,7 @@ int encode(void*, const int16_t* p, uint8_t* out, size_t) {
     assert(rendered == encoded+1);
     std::memset(out, encoded++, 300);
     if (interrupt == At::encode) tx.suspend(true);
+    if (interrupt == At::retire_encode) tx.retire();
     return 300;
 }
 bool enqueue(BtHdr* packet, size_t n, uint32_t bytes) {
@@ -99,6 +100,89 @@ void test_suspend(At where, bool cancelled) {
     }
     assert(accepted==1 && !rejected && submitted==2 && next_input==2 && encoded==2);
 }
+void test_generation() {
+    TxBoundary gate;
+    auto first = gate.reset(false);
+    assert(!gate.ready() && !gate.observes_refusals());
+    assert(gate.retire(first) && !gate.publish(first) && !gate.ready());
+    assert(!gate.feeding_reset(first) && gate.retired());
+    gate.close();
+    assert(!gate.publish(first) && gate.blocked());
+    auto second = gate.reset();
+    assert(gate.publish(second) && gate.ready());
+    gate.suspend(second, true);
+    gate.suspend(first, false);
+    assert(gate.blocked() && !gate.feeding_reset(first));
+    gate.suspend(second, false);
+    gate.flush(first);
+    gate.fail(first);
+    assert(!gate.retire(first) && !gate.blocked() && gate.ready());
+    assert(gate.feeding_reset(second) && !gate.ready());
+    assert(gate.retire(second) && !gate.publish(second) && !gate.ready());
+    // Deliberately park a callback across teardown and initialisation.
+    std::atomic<bool> parked{false}, resume{false};
+    std::thread late([&] {
+        auto token = gate.epoch();
+        parked.store(true);
+        while (!resume.load()) std::this_thread::yield();
+        assert(!gate.retire(token));
+    });
+    while (!parked.load()) std::this_thread::yield();
+    gate.close();
+    auto third = gate.reset();
+    assert(gate.publish(third));
+    resume.store(true);
+    late.join();
+    assert(gate.ready() && !gate.blocked());
+
+    Stream s;
+    tx.reset(false);
+    assert(s.step()==Result::kSent);
+    rejecting=true;
+    assert(s.step()==Result::kSent && rejected==1); // no suspend observer
+    rejecting=false;
+    assert(s.step()==Result::kSent);
+    interrupt=At::retire_encode;
+    assert(s.step()==Result::kSuspended && !accepted && submitted==2);
+    std::puts("init/reset retirement, stale generation, observer-free retirement PASS");
+}
+uint32_t cursor, chunk, expected_start;
+unsigned encoded_blocks;
+uint8_t pattern(unsigned n) {
+    // Distinct low and high bytes for each channel, varying between samples.
+    return uint8_t((n / 4) * 13 + (n % 4) * 61);
+}
+uint32_t split_read(uint8_t* buf, uint32_t n) {
+    n=std::min(n,chunk);
+    for (uint32_t i=0;i<n;++i) buf[i]=pattern(cursor++);
+    return n;
+}
+int check_channels(void*,const int16_t* samples,uint8_t*,size_t) {
+    auto bytes=reinterpret_cast<const uint8_t*>(samples);
+    for (unsigned i=0;i<kPcmBytesPerFrame;++i) assert(bytes[i]==pattern(expected_start++));
+    ++encoded_blocks;
+    return 0;
+}
+void test_gap_alignment() {
+    for (uint32_t split=1;split<kPcmBytesPerFrame;++split) {
+        for (bool reset : {false,true}) {
+            Source src;
+            Packetizer p;
+            src.center_ticks(true);
+            cursor=0; chunk=split; encoded_blocks=0;
+            assert(src.tick(10000,split_read,nullptr,check_channels,nullptr,&p)==Result::kNeedPcm);
+            if (reset) {
+                src.reset();
+                cursor=4000;
+            }
+            expected_start=cursor-cursor%4;
+            chunk=kPcmBytesPerFrame;
+            assert(src.tick(10000+kMaxElapsedMicros+1,split_read,nullptr,check_channels,nullptr,&p)==Result::kIdle);
+            assert(encoded_blocks==1 && src.buffered_bytes()==0);
+        }
+    }
+    std::puts("all 1919 byte splits after timer stall vs actual reset, stereo alignment PASS");
+}
 void test_late() {
     port::HidlRecovery r;
     struct Client {
@@ -120,6 +204,8 @@ void test_late() {
 }
 } // namespace
 int main() {
+    test_generation();
+    test_gap_alignment();
     // Mac takes over first. Queue growth used to continue for 2.9 s before
     // local suspend reached the worker. A late unflush must not resume it.
     Stream handoff;

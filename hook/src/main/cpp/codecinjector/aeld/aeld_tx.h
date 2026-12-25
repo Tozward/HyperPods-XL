@@ -1,5 +1,6 @@
 #pragma once
 #include <atomic>
+#include <cstdint>
 
 namespace aeld {
 // Only the timer worker owns PCM, packet and encoder state. The BT stack may
@@ -7,24 +8,56 @@ namespace aeld {
 // suspend can reopen TX, but cannot cancel an actual feeding_flush.
 class TxBoundary {
 public:
-    void suspend(bool value) {
-        if (value) state_.fetch_or(kSuspend, std::memory_order_release);
-        else state_.fetch_and(~kSuspend, std::memory_order_release);
+    using Epoch = uint64_t;
+
+    // The codec worker alone advances the epoch. Publish it before opening
+    // FDK: a handoff during init must cancel that generation too.
+    Epoch reset(bool observe = true) { return advance(observe ? kObserve : 0); }
+    void close() { advance(kClosed); }
+    Epoch epoch() const { return load() & ~kFlags; }
+    bool publish(Epoch token) { return change(token, kReady, 0, kRetired); }
+    bool ready() const { return (load() & (kReady | kRetired | kClosed)) == kReady; }
+    void fail(Epoch token) { change(token, 0, kReady); }
+    void suspend(Epoch token, bool value) {
+        change(token, value ? kSuspend : 0, value ? 0 : kSuspend);
     }
+    void suspend(bool value) { suspend(epoch(), value); }
     // A remote handoff ends this encoder generation. Neither a failed suspend
     // nor a feeding reset can make its remaining AUs valid on a different link.
-    void retire() { state_.fetch_or(kRetired, std::memory_order_release); }
-    void feeding_reset() { state_.fetch_and(kRetired, std::memory_order_acq_rel); }
-    void flush() { state_.fetch_or(kFlush, std::memory_order_release); }
-    bool take_flush() {
-        if (!(state_.load(std::memory_order_acquire) & kFlush)) return false;
-        return (state_.fetch_and(~kFlush, std::memory_order_acq_rel) & kFlush) != 0;
+    bool retire(Epoch token) { return change(token, kRetired, kReady); }
+    void retire() { retire(epoch()); }
+    bool retired() const { return (load() & kRetired) != 0; }
+    bool feeding_reset(Epoch token) {
+        return change(token, 0, kSuspend | kFlush | kReady, kRetired);
     }
-    bool blocked() const { return state_.load(std::memory_order_acquire) != 0; }
-    // Called only at encoder initialization or with the timer drained.
-    void reset() { state_.store(0, std::memory_order_release); }
+    void feeding_reset() { feeding_reset(epoch()); }
+    void flush(Epoch token) { change(token, kFlush, 0); }
+    void flush() { flush(epoch()); }
+    bool take_flush() {
+        const auto s = load();
+        return (s & kFlush) && change(s & ~kFlags, 0, kFlush);
+    }
+    bool blocked() const { return (load() & (kSuspend | kFlush | kRetired | kClosed)) != 0; }
+    void observe_refusals(Epoch token) { change(token, kObserve, 0); }
+    bool observes_refusals() const { return (load() & kObserve) != 0; }
 private:
-    static constexpr unsigned kSuspend = 1, kFlush = 2, kRetired = 4;
-    std::atomic<unsigned> state_{0};
+    static constexpr Epoch kSuspend = 1, kFlush = 2, kRetired = 4, kReady = 8,
+                           kClosed = 16, kObserve = 32, kStep = 64, kFlags = kStep - 1;
+    static_assert(std::atomic<Epoch>::is_always_lock_free);
+    std::atomic<Epoch> state_{kObserve};
+    Epoch load() const { return state_.load(std::memory_order_acquire); }
+    Epoch advance(Epoch flags) {
+        const auto next = epoch() + kStep;
+        state_.store(next | flags, std::memory_order_release);
+        return next;
+    }
+    bool change(Epoch token, Epoch set, Epoch clear, Epoch reject = 0) {
+        auto s = load();
+        while ((s & ~kFlags) == token && !(s & (kClosed | reject))) {
+            if (state_.compare_exchange_weak(s, (s & ~clear) | set, std::memory_order_acq_rel))
+                return true;
+        }
+        return false;
+    }
 };
 } // namespace aeld
