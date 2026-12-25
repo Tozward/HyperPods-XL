@@ -66,6 +66,9 @@ bool Packetizer::flush() {
 }
 
 void Packetizer::discard() {
+    // add() consumed an AU sequence number for every staged frame. Keep its
+    // matching gap in the sample clock when flushing within the same stream.
+    timestamp_ += frames_ * kSamplesPerFrame;
     frames_ = 0;
     bytes_ = 0;
 }

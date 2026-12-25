@@ -51,6 +51,21 @@ void test(bool pairs,bool variable) {
     assert(p.timestamp()==0 && p.sequence()==1);
     unsigned char buf[1000]{};
     assert(!p.add(buf,1000) && !p.add(nullptr,10));
+    // Discard a staged group midstream. The next packet must have the matching
+    // RTP gap, even if another empty discard occurs before the next tick.
+    total=0;
+    for(unsigned i=0;i<limit-1;++i){
+        buf[0]=i;
+        assert(p.add(buf,100));
+    }
+    total=limit-1;
+    p.discard();
+    p.discard();
+    assert(p.timestamp()==total*kSamplesPerFrame && p.sequence()==total+1);
+    buf[0]=total;
+    assert(p.add(buf,100) && p.flush() && total==limit);
+    p.reset();
+    assert(p.timestamp()==0 && p.sequence()==1);
 }
 }
 int main(){test(false,false);test(false,true);test(true,false);test(true,true);}

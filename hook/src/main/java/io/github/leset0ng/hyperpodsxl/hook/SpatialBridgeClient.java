@@ -239,9 +239,14 @@ final class SpatialBridgeClient {
     }
 
     boolean setAudioRoute(String address, boolean connect) {
+        return setAudioRoute(address, connect, false);
+    }
+
+    boolean setAudioRoute(String address, boolean connect, boolean autoMedia) {
         if (address == null || address.isEmpty()) return false;
         Bundle extra = new Bundle();
         extra.putBoolean("connect", connect);
+        extra.putBoolean("autoMedia", autoMedia);
         return request(SpatialWire.AUDIO_ROUTE, address, extra).getBoolean("ok", false);
     }
 

@@ -32,8 +32,6 @@ Source source;
 Read read_pcm;
 Enqueue system_enqueue;
 Allocate allocate;
-std::atomic<bool> ready{false};
-std::atomic<bool> faulted{false};
 unsigned int enqueue_logs;
 bool hidl_session = false;
 TxBoundary tx;
@@ -63,10 +61,11 @@ struct Window {
 // Close our gate before the setter, reopen only after a failed suspend has
 // cleared TX. Normal stop/start also clears the gate in feeding_reset.
 void observe_tx_flush(bool flushing) {
+    const auto token = tx.epoch();
     auto original = reinterpret_cast<void (*)(bool)>(set_flush_backup);
-    if (flushing) tx.suspend(true);
+    if (flushing) tx.suspend(token, true);
     original(flushing);
-    if (!flushing) tx.suspend(false);
+    if (!flushing) tx.suspend(token, false);
 }
 
 void bind_tx_observer(const port::StackApi& stack) {
@@ -134,7 +133,11 @@ uint32_t measure_read(uint8_t* pcm, uint32_t size) {
     return n;
 }
 
-void* measure_allocation(size_t bytes) {
+void* allocate_for_tx(size_t bytes) {
+    // Last point before acquiring a stack-owned buffer. The stack supplies
+    // no matching free callback, so transfer ownership even on refusal.
+    if (tx.blocked()) return nullptr;
+    if (!hidl_session) return allocate(bytes);
     const auto start = now_us();
     void* p = allocate(bytes);
     window.timing.allocate = std::max(window.timing.allocate, TimingWindow::span(now_us(), start));
@@ -200,15 +203,13 @@ void report_window() {
     window = {};
 }
 
-void cleanup() {
-    ready.store(false);
+void release_resources() {
     count_boundary();
     if (hidl_session && (window.ticks || window.reset || window.flush)) {
         report_window();
     }
     port::audioReports.stop();
     previous_tick = previous_packet = 0;
-    tx.reset();
     hidl_session = false;
     observe_suspend = false;
     port::spatial().stop();
@@ -216,11 +217,16 @@ void cleanup() {
     packets.reset();
     source.reset();
     read_pcm = nullptr;
-    faulted = false;
+}
+
+void cleanup() {
+    tx.close();
+    release_resources();
 }
 
 void init(const PeerParams* peer, void*, Read read, Enqueue enqueue) {
-    cleanup();
+    const auto token = tx.reset(false);
+    release_resources();
     if (!encoder.open()) {
         info("aeld_encoder_open_failed", static_cast<int>(encoder.last_error()), 0);
         return;
@@ -230,14 +236,15 @@ void init(const PeerParams* peer, void*, Read read, Enqueue enqueue) {
     enqueue_logs = 0;
     info("dolby_started", port::spatial().start(48000, kFrameSamples), 0);
     hidl_session = port::spatial().uses_hidl();
-    packets = Packetizer(peer->mtu, hidl_session ? measure_allocation : allocate, observe_enqueue);
+    packets = Packetizer(peer->mtu, allocate_for_tx, observe_enqueue);
     if (hidl_session && !port::audioReports.start()) info("audio_reports_unavailable", 0, 0);
     observe_suspend = hidl_session && stack_enqueue && enqueue == stack_enqueue;
+    if (observe_suspend) tx.observe_refusals(token);
     if (hidl_session) info("aeld_tx_observer", observe_suspend, stack_enqueue != nullptr);
     packets.use_pairs(hidl_session);
     source.center_ticks(hidl_session);
     window = {};
-    ready.store(true);
+    if (!tx.publish(token)) return;
     info("aeld_encoder_init", peer->mtu, static_cast<int>(packets.capacity()));
     port::note_encoder_rate(48000);
 }
@@ -245,21 +252,20 @@ void init(const PeerParams* peer, void*, Read read, Enqueue enqueue) {
 // Suspend / start: AAC-ELD predicts across frames, so after a gap the decoder only recovers from a
 // fresh encoder and a new AU sequence.
 void feeding_reset() {
+    const auto token = tx.epoch();
+    const bool reopen = tx.feeding_reset(token);
     previous_tick = previous_packet = 0;
-    tx.feeding_reset();
     count_boundary();
     if (hidl_session) ++window.reset;
     source.reset();
     packets.reset();
     port::spatial().reset();
-    if (!read_pcm) return;
+    if (!read_pcm || !reopen || tx.retired()) return;
     if (!encoder.open()) {
-        ready.store(false);
         info("aeld_encoder_open_failed", static_cast<int>(encoder.last_error()), 1);
     } else {
-        ready.store(true);
+        tx.publish(token);
     }
-    faulted = false;
 }
 
 void feeding_flush() {
@@ -272,7 +278,7 @@ uint64_t interval_ms() { return 10; }
 int effective_frame_size() { return static_cast<int>(packets.capacity()); }
 
 void send_frames(uint64_t timestamp_us) {
-    if (!encoder.is_open() || !read_pcm || faulted) return;
+    if (!tx.ready() || !encoder.is_open() || !read_pcm) return;
     const auto start = hidl_session ? now_us() : 0;
     if (tx.take_flush()) {
         previous_tick = previous_packet = 0;
@@ -287,7 +293,7 @@ void send_frames(uint64_t timestamp_us) {
     const auto frames_before = window.frames;
     if (hidl_session && !window.worker) window.worker = gettid();
     const Result result = source.tick(timestamp_us, hidl_session ? measure_read : read_pcm, nullptr, encode_frame, nullptr,
-                                      &packets, spatialize, (observe_suspend || tx.blocked()) ? &tx : nullptr);
+                                      &packets, spatialize, &tx);
     if (hidl_session) {
         if (result == Result::kSuspended) previous_tick = previous_packet = 0;
         else window.timing.tick(start, previous_tick);
@@ -299,7 +305,7 @@ void send_frames(uint64_t timestamp_us) {
         if (++window.ticks == 500) report_window();
     }
     if (result == Result::kReadError || result == Result::kEncodeError) {
-        faulted = true;
+        tx.fail(tx.epoch());
         info("aeld_fault", static_cast<int>(result), static_cast<int>(encoder.last_error()));
     } else if (result == Result::kSendError) {
         packets.discard();
@@ -366,9 +372,9 @@ const port::CodecPlugin kPlugin{
 const port::CodecPlugin* plugin() { return &kPlugin; }
 
 void retire_for_peer() {
-    if (ready.load(std::memory_order_acquire)) tx.retire();
+    tx.retire();
 }
 
-bool encoder_ready() { return ready.load() && !faulted.load(); }
+bool encoder_ready() { return tx.ready(); }
 
 }  // namespace aeld

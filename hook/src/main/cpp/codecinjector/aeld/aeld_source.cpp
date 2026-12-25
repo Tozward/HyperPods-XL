@@ -21,7 +21,14 @@ size_t Source::due(uint64_t now_us) {
     if (elapsed > kMaxElapsedMicros) {
         held_ = false;
         debt_ = 0;
-        buffered_ = 0;
+        // A late tick drops old *whole* stereo samples, not the byte
+        // position of this continuous PCM stream. An odd short read followed
+        // by a stall must not turn high bytes into low bytes or swap L/R.
+        // A real flush or a new stream calls reset() and keeps no bytes.
+        constexpr size_t stride = kPcmBytesPerFrame / kSamplesPerFrame;
+        const size_t tail = buffered_ % stride;
+        if (tail) memmove(pcm_, pcm_ + buffered_ - tail, tail);
+        buffered_ = tail;
         carry_us_ = phase_;
         return 1;
     }
@@ -82,7 +89,7 @@ Result Source::tick(uint64_t now_us, Read read, Process process, EncodeFrame enc
         pending_au_ = 0;
         const auto refused = packets->refusals();
         if (!packets->add(au_, size)) return Result::kSendError;
-        if (tx && refused != packets->refusals()) return Result::kRefused;
+        if (tx && refused != packets->refusals() && tx->observes_refusals()) return Result::kRefused;
         result = Result::kSent;
     }
     return result;

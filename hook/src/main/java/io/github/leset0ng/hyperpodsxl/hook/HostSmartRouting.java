@@ -99,6 +99,9 @@ final class HostSmartRouting {
     private final SmartRoutingYieldBanner yieldBanner = new SmartRoutingYieldBanner();
 
     private volatile boolean closed;
+    private volatile long controlEpoch;
+    private volatile long routeRevision;
+    private boolean retryClaim;
     private final ManualProfileSelection manualSelection = new ManualProfileSelection();
     private boolean audioStateKnown;
     private boolean audioReady;
@@ -272,6 +275,9 @@ final class HostSmartRouting {
         onMain(() -> {
             if (!connected) {
                 if (forReadback) return;
+                controlEpoch++;
+                retryClaim = false;
+                main.removeCallbacks(playbackDebounceRunnable);
                 lidStealthPreWarm = false;
                 unmuteAfterTakeOver();
                 main.removeCallbacks(retryPlaybackAfterCooldown);
@@ -292,6 +298,8 @@ final class HostSmartRouting {
                 return;
             }
             if (!forReadback) {
+                controlEpoch++;
+                retryClaim = false;
                 ownsSeen = false;
                 peersSeen = false;
                 boolean streaming = hostAudioScore >= SmartRoutingCodec.SCORE_HIJACK_MIN;
@@ -538,6 +546,8 @@ final class HostSmartRouting {
             if (!canOperate()) return;
             String selfMac = localBluetoothMac();
             if (!SmartRoutingCodec.INSTANCE.isValidMac(selfMac)) return;
+            boolean automaticMedia = !manual && !reverse && hostAudioScore < SmartRoutingCodec.SCORE_RINGTONE;
+            if (automaticMedia && PopupDriver.hasCompetingBluetoothOutput(context, bridge.boundAddress())) return;
             boolean localAudio = isAudioConnected();
             if (!bridge.isControlConnected()) {
                 if (bridge.isReadingBack()) {
@@ -553,7 +563,7 @@ final class HostSmartRouting {
             }
             if (!manual && !reverse && !isReadyForAutoTakeOver()) return;
             List<SmartRoutingAction> actions = policy.requestTakeOver(
-                selfMac, manual, reverse, localAudio, hostAudioScore, localDeviceName());
+                selfMac, manual, reverse, localAudio && !retryClaim, hostAudioScore, localDeviceName());
             latestSnapshot = policy.snapshot(selfMac);
             bridge.onSmartRoutingStateChanged();
             if (!actions.isEmpty()) {
@@ -564,7 +574,7 @@ final class HostSmartRouting {
                     muteDuringTakeOver();
                 }
             }
-            dispatch(actions);
+            dispatch(actions, 0, automaticMedia);
             scheduleStandbyRetirementCheck();
         });
     }
@@ -674,9 +684,9 @@ final class HostSmartRouting {
     }
 
     private void onScreenOff() {
+        // A playback event already in debounce may be the only edge for a long track.
+        // Its callback rechecks activity, presence and competing routes.
         screenOnPreWarmUntil = 0L;
-        if (!canOperate()) return;
-        main.removeCallbacks(playbackDebounceRunnable);
     }
 
     private void onScreenOn() {
@@ -876,10 +886,26 @@ final class HostSmartRouting {
     }
 
     private void dispatch(List<SmartRoutingAction> actions, int peerScore) {
+        dispatch(actions, peerScore, false);
+    }
+
+    private boolean currentBatch(long epoch, String addr) {
+        return controlEpoch == epoch && ReloadLifecycle.isActive() && isActive()
+                && !addr.isEmpty() && addr.equalsIgnoreCase(bridge.boundAddress());
+    }
+
+    private void dispatch(List<SmartRoutingAction> actions, int peerScore, boolean automaticMedia) {
         if (actions == null || actions.isEmpty()) return;
+        boolean claim = actions.contains(SmartRoutingAction.ConnectAudio.INSTANCE);
+        if (claim || actions.contains(SmartRoutingAction.DisconnectAudio.INSTANCE)) {
+            routeRevision++;
+            retryClaim = false;
+        }
+        long revision = routeRevision;
+        long epoch = controlEpoch;
         final boolean mediaYield = actions.contains(SmartRoutingAction.DisconnectAudio.INSTANCE)
                 && retainMediaProfiles(Build.DEVICE, Build.VERSION.SDK_INT, latestSnapshot,
-                    hostAudioScore, peerScore, isAudioConnected() && isActive());
+                    hostAudioScore, peerScore, isActive());
         List<SmartRoutingAction> async = new ArrayList<>();
         for (SmartRoutingAction action : actions) {
             if (action instanceof SmartRoutingAction.Send) {
@@ -915,26 +941,46 @@ final class HostSmartRouting {
         ioHandler.post(() -> {
             boolean sentPackets = false;
             for (SmartRoutingAction action : async) {
+                if (!currentBatch(epoch, addr) || (claim && revision != routeRevision)) return;
                 if (action instanceof SmartRoutingAction.Send send) {
                     for (byte[] packet : send.getPackets()) {
+                        if (!currentBatch(epoch, addr) || (claim && revision != routeRevision)) return;
                         if (!bridge.writeAacp(packet)) {
                             DiagnosticLog.w(TAG, "SmartRouting AACP write failed len=" + (packet == null ? 0 : packet.length));
+                            if (claim && automaticMedia) {
+                                claimFailed(epoch, revision, addr);
+                                return;
+                            }
                         }
                     }
                     sentPackets = true;
                 } else if (action instanceof SmartRoutingAction.DisconnectAudio) {
-                    if (spatialClient != null && (!mediaYield || !spatialClient.yieldMedia(addr))) {
-                        spatialClient.setAudioRoute(addr, false);
-                    }
+                    if (spatialClient == null) continue;
+                    if (mediaYield) {
+                        // A duplicate yield after A2DP has closed must not tear down HFP.
+                        if (!spatialClient.yieldMedia(addr)) DiagnosticLog.w(TAG, "Media release unconfirmed");
+                    } else spatialClient.setAudioRoute(addr, false, false);
                 } else if (action instanceof SmartRoutingAction.ConnectAudio) {
                     if (sentPackets) {
                         try { Thread.sleep(CONNECT_AFTER_HIJACK_MS); } catch (InterruptedException ignored) {}
                     }
-                    if (spatialClient != null) {
-                        spatialClient.setAudioRoute(addr, true);
+                    if (!currentBatch(epoch, addr) || revision != routeRevision) return;
+                    if (spatialClient == null || !spatialClient.setAudioRoute(addr, true, automaticMedia)) {
+                        claimFailed(epoch, revision, addr);
                     }
                 }
             }
+        });
+    }
+
+    private void claimFailed(long epoch, long revision, String addr) {
+        onMain(() -> {
+            if (!currentBatch(epoch, addr) || revision != routeRevision) return;
+            // Allow a later playback edge to request ownership again. Never retry in a loop.
+            retryClaim = true;
+            takeOverGraceUntil = 0;
+            unmuteAfterTakeOver();
+            DiagnosticLog.w(TAG, "Media claim incomplete; waiting for a new request");
         });
     }
 
