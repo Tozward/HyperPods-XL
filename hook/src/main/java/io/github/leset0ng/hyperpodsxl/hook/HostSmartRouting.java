@@ -101,6 +101,7 @@ final class HostSmartRouting {
     private volatile boolean closed;
     private volatile long controlEpoch;
     private volatile long routeRevision;
+    private final PeerStandby standby = new PeerStandby();
     private boolean retryClaim;
     private final ManualProfileSelection manualSelection = new ManualProfileSelection();
     private boolean audioStateKnown;
@@ -278,6 +279,7 @@ final class HostSmartRouting {
             if (!connected) {
                 if (forReadback) return;
                 controlEpoch++;
+                standby.reset();
                 retryClaim = false;
                 main.removeCallbacks(playbackDebounceRunnable);
                 lidStealthPreWarm = false;
@@ -302,6 +304,7 @@ final class HostSmartRouting {
             }
             if (!forReadback) {
                 controlEpoch++;
+                standby.reset();
                 retryClaim = false;
                 ownsSeen = false;
                 peersSeen = false;
@@ -434,6 +437,7 @@ final class HostSmartRouting {
             peersSeen = true;
             bridge.onSmartRoutingStateChanged();
             dispatch(actions);
+            updateStandby(selfMac, false);
             if (pendingWake != null && (ownsSeen || peersSeen)) {
                 main.removeCallbacks(settleWakeRunnable);
                 executePendingTakeOver();
@@ -459,6 +463,7 @@ final class HostSmartRouting {
             }
             bridge.onSmartRoutingStateChanged();
             dispatch(actions);
+            updateStandby(selfMac, false);
             if (pendingWake != null && peersSeen) {
                 main.removeCallbacks(settleWakeRunnable);
                 executePendingTakeOver();
@@ -494,18 +499,7 @@ final class HostSmartRouting {
             }
             bridge.onSmartRoutingStateChanged();
             dispatch(actions);
-            // An idle source report permits a fresh inbound profile, never a claim.
-            if (spatialClient != null && snap.getYieldedToPeer()
-                    && "shennong".equals(Build.DEVICE) && Build.VERSION.SDK_INT == 37) {
-                long epoch = controlEpoch, revision = routeRevision;
-                String addr = bridge.boundAddress();
-                boolean idle = event.getState() == SmartRoutingPolicy.AUDIO_SOURCE_NONE
-                        && !snap.getBlockedByReverse() && policy.activeRemoteScore(selfMac) <= SmartRoutingCodec.SCORE_IDLE;
-                ioHandler.post(() -> {
-                    if (currentBatch(epoch, addr) && revision == routeRevision)
-                        spatialClient.peerIdle(addr, idle && !PopupDriver.hasCompetingBluetoothOutput(context, addr));
-                });
-            }
+            updateStandby(selfMac, true);
             scheduleStandbyRetirementCheck();
         });
     }
@@ -532,7 +526,46 @@ final class HostSmartRouting {
             Integer score = event.getAudioRoutingScore();
             if (score == null) score = event.getOtherDeviceAudioCategory();
             dispatch(actions, score == null ? 0 : score);
+            updateStandby(selfMac, false);
             scheduleStandbyRetirementCheck();
+        });
+    }
+
+    // Source and remote priority are independent notifications. Never treat the
+    // default source (NONE) as proof that the peer actually finished playback.
+    static final class PeerStandby {
+        private boolean idleReported;
+        private volatile boolean eligible;
+
+        void reset() { idleReported = eligible = false; }
+
+        boolean update(boolean sourceEvent, SmartRoutingSnapshot snap, int score) {
+            boolean previous = eligible;
+            if (!snap.getYieldedToPeer() || snap.getBlockedByReverse()
+                    || Boolean.TRUE.equals(snap.getOwnsConnection())
+                    || snap.getAudioSourceState() != SmartRoutingPolicy.AUDIO_SOURCE_NONE) {
+                idleReported = false;
+            } else if (sourceEvent) {
+                idleReported = true;
+            }
+            eligible = idleReported && score <= SmartRoutingCodec.SCORE_IDLE;
+            return previous != eligible;
+        }
+
+        boolean eligible() { return eligible; }
+    }
+
+    private void updateStandby(String selfMac, boolean sourceEvent) {
+        if (spatialClient == null || !"shennong".equals(Build.DEVICE) || Build.VERSION.SDK_INT != 37) return;
+        if (!standby.update(sourceEvent, latestSnapshot, policy.activeRemoteScore(selfMac))) return;
+        long epoch = controlEpoch, revision = routeRevision;
+        String addr = bridge.boundAddress();
+        boolean idle = standby.eligible();
+        ioHandler.post(() -> {
+            if (!currentBatch(epoch, addr) || revision != routeRevision) return;
+            boolean allow = idle && !PopupDriver.hasCompetingBluetoothOutput(context, addr);
+            if (revision == routeRevision && currentBatch(epoch, addr) && idle == standby.eligible())
+                spatialClient.peerIdle(addr, allow);
         });
     }
 
@@ -931,6 +964,7 @@ final class HostSmartRouting {
         boolean claim = actions.contains(SmartRoutingAction.ConnectAudio.INSTANCE);
         if (claim || actions.contains(SmartRoutingAction.DisconnectAudio.INSTANCE)) {
             routeRevision++;
+            standby.reset();
             playBeforeWear = -1;
             retryClaim = false;
         }

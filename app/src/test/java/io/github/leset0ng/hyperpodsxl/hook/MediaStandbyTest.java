@@ -54,4 +54,57 @@ public class MediaStandbyTest {
         for (int score : new int[]{100, 201, 401, 501})
             assertFalse(HostSmartRouting.recentMediaStart(100, 200, score));
     }
+
+    @Test public void idleSourceAndScoreCanArriveInEitherOrder() {
+        for (boolean sourceFirst : new boolean[]{false, true}) {
+            var gate = new HostSmartRouting.PeerStandby();
+            assertFalse(gate.update(sourceFirst, state(0,false), sourceFirst ? 301 : 100));
+            assertFalse(gate.eligible());
+            assertTrue(gate.update(!sourceFirst, state(0,false), 100));
+            assertTrue(gate.eligible());
+            assertFalse(gate.update(true, state(0,false), 100));
+            assertTrue(gate.update(false, state(0,false), 501));
+            assertFalse(gate.eligible());
+            assertTrue(gate.update(false, state(0,false), 100));
+            gate.reset();
+            assertFalse(gate.update(false, state(0,false), 100));
+            assertFalse(gate.eligible());
+        }
+    }
+
+    @Test public void standbyRevocationRequiresANewIdleSourceReport() {
+        for (var busy : List.of(state(1,false), state(2,false), state(0,true),
+                new SmartRoutingSnapshot(), new SmartRoutingSnapshot(true,1,null,0,false,true,false))) {
+            var gate = new HostSmartRouting.PeerStandby();
+            assertTrue(gate.update(true, state(0,false), 100));
+            assertTrue(gate.update(true, busy, 100));
+            assertFalse(gate.eligible());
+            assertFalse(gate.update(false, state(0,false), 100));
+            assertFalse(gate.eligible());
+        }
+    }
+
+    @Test public void lateIdleScorePermitsOnlyOneFreshInboundAfterRelease() {
+        var policy = new SmartRoutingPolicy();
+        var gate = new HostSmartRouting.PeerStandby();
+        var link = new MediaHandoff();
+        policy.onControl(new Event.Control(SmartRoutingCodec.OWNS_CONNECTION_ID, List.of(1)));
+        policy.onSmartRouting(new Event.SmartRouting(REMOTE, false, false, false, null, 301, false, null, null));
+        var actions = policy.onAudioSource(LOCAL, new Event.AudioSource(2, REMOTE), true, false);
+        assertTrue(actions.contains(SmartRoutingAction.DisconnectAudio.INSTANCE));
+        assertTrue(link.beginRelease());
+        link.releaseResult(true, 100);
+        assertEquals(MediaHandoff.NONE, link.disconnected(200));
+        policy.onAudioSource(LOCAL, new Event.AudioSource(0, REMOTE), false, false);
+        assertFalse(gate.update(true, policy.snapshot(LOCAL), policy.activeRemoteScore(LOCAL)));
+        assertFalse(link.admitStandby(30_000, true));
+        var idle = new Event.SmartRouting(REMOTE, false, false, false, null, 100, false, null, null);
+        assertTrue(policy.onSmartRouting(idle).isEmpty());
+        assertTrue(gate.update(false, policy.snapshot(LOCAL), policy.activeRemoteScore(LOCAL)));
+        link.peerIdle(gate.eligible());
+        assertFalse(link.admitStandby(40_000, false));
+        assertTrue(link.admitStandby(40_001, true));
+        assertFalse(link.admitStandby(40_002, true));
+        assertTrue(policy.snapshot(LOCAL).getYieldedToPeer());
+    }
 }
