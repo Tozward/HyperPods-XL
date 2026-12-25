@@ -4,6 +4,16 @@ import java.util.Map;
 import java.util.concurrent.*;
 public class SpatialWarmTest {
     static void ok(boolean condition){if(!condition)throw new AssertionError();}
+    @org.junit.Test public void pendingPlayerWaitsForAConfirmedClaim(){
+        SpatialWarm w=new SpatialWarm("a",4,100,true,true,true);
+        w.ownerReady(120);
+        ok(!w.maySubscribe());
+        ok(!w.claim("b",130));
+        ok(w.claim("a",140));
+        ok(w.maySubscribe());
+        w.cancel();
+        ok(!w.maySubscribe());
+    }
     @org.junit.Test public void preparationIsBoundedAndCancelable()throws Exception{
         long t=1000000L;
         SpatialWarm w=new SpatialWarm("a",5,t,false);

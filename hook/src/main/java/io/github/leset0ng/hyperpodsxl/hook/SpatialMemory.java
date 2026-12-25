@@ -29,7 +29,7 @@ final class SpatialMemory extends AudioManager.AudioPlaybackCallback implements 
     private Method uid,active;
     private String app="", last="", live="";
     private long lastAt;
-    private boolean used,connected,rechecked;
+    private boolean used,connected,rechecked,discoveryStarted;
     private boolean worn,registered,scheduled,ambiguous;
     private volatile boolean closed;
     private volatile boolean samePlayback;
@@ -56,7 +56,7 @@ final class SpatialMemory extends AudioManager.AudioPlaybackCallback implements 
         if (closed || !registered || used || !connected || ambiguous || !app.isEmpty()) return;
         String k=key(tracker.memoryDevice(),"");
         if (k.isEmpty() || prefs.getInt("last_"+k,-1)!=SpatialWire.MODE_HEAD_TRACKING) return;
-        if (tracker.beginWarm(worn)) used=true;
+        if (tracker.beginWarm(worn,false)) used=true;
     }
     void retryPlayback() {
         state.rearm();
@@ -99,6 +99,7 @@ final class SpatialMemory extends AudioManager.AudioPlaybackCallback implements 
         cancelRestore();
         samePlayback=false;
         if (!app.isEmpty()) {last=app;lastAt=SystemClock.elapsedRealtime();}
+        discoveryStarted=false;
         ambiguous=multi; app=next;
         if (ambiguous) last="";
         if (ambiguous || app.isEmpty()) tracker.cancelWarm("player change");
@@ -126,7 +127,7 @@ final class SpatialMemory extends AudioManager.AudioPlaybackCallback implements 
         handler.removeCallbacks(prepare);
     }
     void connection() {
-        connected=false; used=false;
+        connected=false; used=false; discoveryStarted=false;
         handler.removeCallbacks(prepare);
         state.reset(); worn=false; samePlayback=false; last="";
         cancelRestore();
@@ -186,6 +187,16 @@ final class SpatialMemory extends AudioManager.AudioPlaybackCallback implements 
         try {
             update(audio.getActivePlaybackConfigurations());
             if (app.isEmpty() || scheduled) return;
+            String device=tracker.memoryDevice();
+            String k=key(device,app);
+            if (k.isEmpty()) return;
+            int saved=prefs.getInt(k,prefs.getInt(key(device,""),-1));
+            // Playback callbacks can precede both isMusicActive and AACP source.
+            // Only discover on a known idle link. Never infer ownership here.
+            if (saved==SpatialWire.MODE_HEAD_TRACKING && connected && !discoveryStarted
+                    && tracker.fastPlayback() && !tracker.hasWarm() && !tracker.automaticRouteReady()) {
+                discoveryStarted=tracker.beginWarm(worn,true);
+            }
             if (!tracker.mayRestore(worn)) {
                 boolean warm=tracker.hasWarm();
                 if (warm) tracker.checkWarm();
@@ -195,10 +206,6 @@ final class SpatialMemory extends AudioManager.AudioPlaybackCallback implements 
                 }
                 return;
             }
-            String device=tracker.memoryDevice();
-            String k=key(device,app);
-            if (k.isEmpty()) return;
-            int saved=prefs.getInt(k,prefs.getInt(key(device,""),-1));
             if (saved!=SpatialWire.MODE_HEAD_TRACKING) tracker.cancelWarm("different preference");
             else if (!tracker.automaticRouteReady()) return; // Wait for source/ownership, never claim it.
             // Never override a system-side disable unless an explicit XL OFF for a

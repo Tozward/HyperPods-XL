@@ -303,20 +303,21 @@ final class HostSpatialTracker {
     private static boolean sharedPreparationSupported() {
         return "shennong".equals(android.os.Build.DEVICE) && android.os.Build.VERSION.SDK_INT==37;
     }
-    boolean beginWarm(boolean worn) {
+    boolean beginWarm(boolean worn, boolean playerPending) {
         if (active || warm!=null || forwarding || spatialPending() || !autoProfile ||
                 spatialMode!=SpatialWire.MODE_FIXED || !audioRoute || !spatialAvailable || !bridge.isControlConnected()) return false;
         boolean discoveryOnly=!motionOwner.localIdle(spatialLocalMac,bridge.controlValue(6));
+        if (playerPending && !discoveryOnly) return false;
         if (discoveryOnly && (!worn || !sharedPreparationSupported())) return false;
         if ((!worn || discoveryOnly) && cachedService()>0) return false;
-        if (!warmRoute(discoveryOnly) || audio.isMusicActive()) return false;
+        if (!warmRoute(discoveryOnly) || (!playerPending && audio.isMusicActive())) return false;
         String device=bridge.boundAddress();
         if (device==null || device.isEmpty()) return false;
         resume.clear();
         automaticSetup=true;
         long op=++operation;
-        warm=new SpatialWarm(device,op,SystemClock.elapsedRealtime(),worn,discoveryOnly);
-        android.util.Log.w("XL-Warm24","begin worn="+worn+" discoveryOnly="+discoveryOnly);
+        warm=new SpatialWarm(device,op,SystemClock.elapsedRealtime(),worn,discoveryOnly,playerPending);
+        android.util.Log.w("XL-Warm24","begin worn="+worn+" discoveryOnly="+discoveryOnly+" playerPending="+playerPending);
         launchSetupWorker(op,true);
         return true;
     }
@@ -948,8 +949,8 @@ final class HostSpatialTracker {
         }
     }
 
-    // Preserve packet boundaries. Only an authorized local start can skip
-    // compatibility pacing. A claim can arrive partway through idle discovery.
+    // Preserve packet boundaries. A pending local player can discover services
+    // while ownership settles. Subscribing still requires a verified route.
     private boolean setupChannel(long op, long gen, boolean immediate, SpatialWarm idle) {
         for (byte[] packet : MotionCodec.INSTANCE.rtBuddySetup()) {
             if (!currentSetup(op, gen)) return false;
@@ -1040,7 +1041,8 @@ final class HostSpatialTracker {
             }
             SpatialWarm w=warm;
             SpatialWarm interruptible = w!=null && fastPlayback() ? w : null;
-            if (!setupChannel(opGen, gen, false, interruptible)) return false;
+            boolean pending=interruptible!=null && w.playerPending;
+            if (!setupChannel(opGen, gen, pending, interruptible)) return false;
             boolean beforeWear=w!=null && !w.worn;
             boolean claimed=interruptible!=null && w.claimed;
             long budget=beforeWear || claimed ? 350L : 1500L;

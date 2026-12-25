@@ -5,6 +5,7 @@ final class SpatialWarm {
     static final long WINDOW=15000L;
     final String device;
     final long op;
+    final boolean playerPending;
     volatile boolean discoveryOnly;
     volatile boolean worn,claimed,cancelled;
     volatile long deadline;
@@ -12,6 +13,10 @@ final class SpatialWarm {
         this(device,op,now,worn,false);
     }
     SpatialWarm(String device,long op,long now,boolean worn,boolean discoveryOnly){
+        this(device,op,now,worn,discoveryOnly,false);
+    }
+    SpatialWarm(String device,long op,long now,boolean worn,boolean discoveryOnly,boolean playerPending){
+        this.playerPending=playerPending;
         this.discoveryOnly=discoveryOnly;
         this.device=device; this.op=op; this.worn=worn; deadline=now+WINDOW;
     }
@@ -19,7 +24,7 @@ final class SpatialWarm {
         return worn && !cancelled && (!discoveryOnly || claimed);
     }
     synchronized void ownerReady(long now) {
-        if (discoveryOnly && !cancelled && !claimed && now < deadline) {
+        if (!playerPending && discoveryOnly && !cancelled && !claimed && now < deadline) {
             discoveryOnly=false;
             notifyAll();
         }
