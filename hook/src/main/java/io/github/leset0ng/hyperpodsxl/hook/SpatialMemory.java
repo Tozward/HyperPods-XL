@@ -150,8 +150,7 @@ final class SpatialMemory extends AudioManager.AudioPlaybackCallback implements 
             return;
         }
         if (!worn) return;
-        boolean prepared=tracker.hasWarm() || (tracker.spatialMode()==SpatialWire.MODE_FIXED
-                && tracker.cachedService()>0);
+        boolean prepared=tracker.hasWarm() || tracker.fastPlayback();
         scheduled=prepared ? handler.post(apply) : handler.postDelayed(apply,180);
     }
     private static String key(String address,String player) {
@@ -190,7 +189,7 @@ final class SpatialMemory extends AudioManager.AudioPlaybackCallback implements 
             if (!tracker.mayRestore(worn)) {
                 boolean warm=tracker.hasWarm();
                 if (warm) tracker.checkWarm();
-                if (!rechecked && (warm || tracker.cachedService()>0)) {
+                if (!rechecked && (warm || tracker.fastPlayback())) {
                     rechecked=true;
                     scheduled=handler.postDelayed(apply,warm ? 60 : 180);
                 }

@@ -290,6 +290,9 @@ final class HostSpatialTracker {
             && (motionOwner.localIdle(spatialLocalMac,bridge.controlValue(6))
                 || (discoveryOnly && motionOwner.sharedReady(spatialLocalMac,warm!=null)));
     }
+    boolean fastPlayback() {
+        return autoProfile && sharedPreparationSupported() && spatialMode==SpatialWire.MODE_FIXED;
+    }
     int cachedService() {
         if (!autoProfile || !sharedPreparationSupported()) return -1;
         String address=bridge.boundAddress();
@@ -975,6 +978,16 @@ final class HostSpatialTracker {
                         : trackingRequested && memory().stillPlaying() && audio.isMusicActive())) {
                 previous=cachedService();
                 if (previous>0) android.util.Log.w("XL-Warm24","cached descriptor, awaiting new sample");
+                else if (preparing==null && currentSetup(opGen,gen)) {
+                    // The peer may ignore idle discovery until this phone is the
+                    // source. Ask once on the live control link before replaying setup.
+                    if (bridge.writeAacp(MotionCodec.INSTANCE.descriptorRequest(++requestSequence))) {
+                        awaitDescriptor(120L,opGen,gen);
+                        if (!currentSetup(opGen,gen)) return false;
+                        previous=warmService();
+                        android.util.Log.w("XL-Warm24","source descriptor ready="+(previous>0));
+                    }
+                }
             }
             if (previous > 0 && currentSetup(opGen, gen)) {
                 boolean sent = subscribe(previous, true, opGen, gen);
