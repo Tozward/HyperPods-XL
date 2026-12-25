@@ -92,7 +92,8 @@ class AdaptiveHeadTracker {
     private val scratchHid = DoubleArray(3)
     private val scratchDelta = DoubleArray(3)
     private val scratchDeltaHid = DoubleArray(3)
-    private val scratchOut = DoubleArray(3)
+    private val predictor = PosePredictor()
+    val predictionMs: Double get() = predictor.predictionMs
 
     private var currentYawBias: Double = 0.0
     private var targetYawBias: Double = 0.0
@@ -108,6 +109,7 @@ class AdaptiveHeadTracker {
 
     private var slowTurnDurationSec: Double = 0.0
     private var slowTurnStartYaw: Double = 0.0
+    private var slowTurnDirection = 0.0
     private var slowTurnShortened: Boolean = false
     private var inBtz: Boolean = false
 
@@ -126,6 +128,7 @@ class AdaptiveHeadTracker {
             prevX = q.x; prevY = q.y; prevZ = q.z; prevW = q.w
         }
         prevTimestampMs = -1L
+        predictor.reset()
         currentYawBias = 0.0
         targetYawBias = 0.0
         resetBtzState()
@@ -145,6 +148,7 @@ class AdaptiveHeadTracker {
         offCenterDurationSec = 0.0
         slowTurnDurationSec = 0.0
         slowTurnStartYaw = 0.0
+        slowTurnDirection = 0.0
         slowTurnShortened = false
         inBtz = false
     }
@@ -172,6 +176,15 @@ class AdaptiveHeadTracker {
         calMatrix: List<Double>,
         timestampMs: Long,
         out: DoubleArray,
+    ) = update(orientation, calMatrix, timestampMs, out, 0.0)
+
+    /** [predictionMs] is the trusted sample-to-render budget. Zero disables prediction. */
+    fun update(
+        orientation: Quaternion,
+        calMatrix: List<Double>,
+        timestampMs: Long,
+        out: DoubleArray,
+        predictionMs: Double,
     ) {
         require(calMatrix.size == 9)
         for (i in 0 until 9) {
@@ -179,7 +192,7 @@ class AdaptiveHeadTracker {
             require(v.isFinite())
             scratchCal[i] = v
         }
-        updateInto(orientation, scratchCal, timestampMs, out)
+        updateInto(orientation, scratchCal, timestampMs, out, predictionMs)
     }
 
     /**
@@ -190,10 +203,18 @@ class AdaptiveHeadTracker {
         calMatrix: DoubleArray,
         timestampMs: Long,
         out: DoubleArray,
+    ) = update(orientation, calMatrix, timestampMs, out, 0.0)
+
+    fun update(
+        orientation: Quaternion,
+        calMatrix: DoubleArray,
+        timestampMs: Long,
+        out: DoubleArray,
+        predictionMs: Double,
     ) {
         require(calMatrix.size == 9)
         for (i in 0 until 9) require(calMatrix[i].isFinite())
-        updateInto(orientation, calMatrix, timestampMs, out)
+        updateInto(orientation, calMatrix, timestampMs, out, predictionMs)
     }
 
     private val scratchCal = DoubleArray(9)
@@ -203,6 +224,7 @@ class AdaptiveHeadTracker {
         calMatrix: DoubleArray,
         timestampMs: Long,
         out: DoubleArray,
+        predictionMs: Double,
     ) {
         // Normalize the incoming sample once.
         val ox = orientation.x; val oy = orientation.y; val oz = orientation.z; val ow = orientation.w
@@ -255,7 +277,8 @@ class AdaptiveHeadTracker {
         // computeRates
         var angularSpeed = 0.0
         var yawRate = 0.0
-        if (hasPrev && learn) {
+        val hasDelta = hasPrev && !interrupted && dt > 0.0
+        if (hasDelta && (learn || predictionMs > 0.0)) {
             val px = prevX; val py = prevY; val pz = prevZ; val pw = prevW
             val ex = pw * qx - px * qw - py * qz + pz * qy
             val ey = pw * qy + px * qz - py * qw - pz * qx
@@ -268,7 +291,7 @@ class AdaptiveHeadTracker {
                     scratchDelta[2] * scratchDelta[2]
             ) / dt
             applyUnchecked(calMatrix, scratchDelta, scratchDeltaHid)
-            yawRate = kotlin.math.abs(scratchDeltaHid[2]) / dt
+            yawRate = scratchDeltaHid[2] / dt
         }
         hasPrev = true
         prevX = qx; prevY = qy; prevZ = qz; prevW = qw
@@ -282,15 +305,29 @@ class AdaptiveHeadTracker {
         // Left multiply by Rz(-bias) in the reference frame. Never decompose
         // the rendered pose into heading/elevation or discard the roll axis.
         // DolbyHidl subsequently maps (rx,ry,rz) to (rx,-ry,-rz).
-        val vx = -x
-        val vy = -handed*y
+        var vx = -x
+        var vy = -handed*y
+        var vz = z
+        var vw = dw
+        // Right multiply in the local head frame. Prediction never feeds back
+        // into the measured sample, recentering, or the next velocity estimate.
+        if (predictor.advance(-scratchDeltaHid[0], -handed*scratchDeltaHid[1], scratchDeltaHid[2],
+                if (hasDelta) dt else 0.0, timestampMs, predictionMs)) {
+            val d = predictor.delta
+            val ox = vx
+            val oy = vy
+            vx = ox*d[3] + dw*d[0] + oy*d[2] - z*d[1]
+            vy = oy*d[3] + dw*d[1] + z*d[0] - ox*d[2]
+            vz = z*d[3] + dw*d[2] + ox*d[1] - oy*d[0]
+            vw = dw*d[3] - ox*d[0] - oy*d[1] - z*d[2]
+        }
         if (currentYawBias == 0.0) {
-            rotationVectorInto(vx, vy, z, dw, out)
+            rotationVectorInto(vx, vy, vz, vw, out)
         } else {
             val half = currentYawBias * 0.5
             val c = cos(half)
             val s = sin(half)
-            rotationVectorInto(c*vx + s*vy, c*vy - s*vx, c*z - s*dw, c*dw + s*z, out)
+            rotationVectorInto(c*vx + s*vy, c*vy - s*vx, c*vz - s*vw, c*vw + s*vz, out)
         }
     }
 
@@ -324,8 +361,20 @@ class AdaptiveHeadTracker {
         dt: Double,
     ) {
         // 1. Track slow body turns (likelySlowBodyTurn -> 1.0s horizon)
-        if (angularSpeed in SLOW_TURN_MIN_SPEED..SLOW_TURN_MAX_SPEED) {
-            if (slowTurnDurationSec == 0.0) slowTurnStartYaw = rawYaw
+        val yawSpeed = abs(yawRate)
+        // A subsequent brisk turn or reversal cancels a pending one-second
+        // horizon, even if quiet time never reached the BTZ entry threshold.
+        if (angularSpeed > SLOW_TURN_MAX_SPEED ||
+            (yawSpeed >= SLOW_TURN_MIN_SPEED && yawRate * slowTurnDirection < 0.0)) {
+            slowTurnDurationSec = 0.0
+            slowTurnShortened = false
+            btzHorizonSec = BASE_BTZ_HORIZON_SEC
+        }
+        if (yawSpeed >= SLOW_TURN_MIN_SPEED && angularSpeed <= SLOW_TURN_MAX_SPEED) {
+            if (slowTurnDurationSec == 0.0) {
+                slowTurnStartYaw = rawYaw
+                slowTurnDirection = sign(yawRate)
+            }
             slowTurnDurationSec += dt
             if (!slowTurnShortened
                 && slowTurnDurationSec >= SLOW_TURN_MIN_DURATION_SEC
@@ -396,7 +445,7 @@ class AdaptiveHeadTracker {
         if (theta > 1e-5) {
             val omega = if (theta > PERCEPTUAL_FAST_THRESHOLD_RAD) {
                 val sweepS = max(sweepDurationSeconds(theta), MIN_SWEEP_DURATION_SEC)
-                max(theta / sweepS, max(yawRate, PERCEPTUAL_MIN_DRIFT_RAD_S))
+                max(theta / sweepS, max(yawSpeed, PERCEPTUAL_MIN_DRIFT_RAD_S))
             } else {
                 PERCEPTUAL_MIN_DRIFT_RAD_S
             }

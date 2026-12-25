@@ -35,6 +35,105 @@ data class Quaternion(val x:Double,val y:Double,val z:Double,val w:Double) {
     }
 }
 
+/**
+ * One per subscription, confined to the motion lock. Derive the sensor time unit
+ * from two independent spans of reports. Only relative timing is observable.
+ */
+class MotionTimeline {
+    var sampleMs = 0L
+        private set
+    var synchronizedClock = false
+        private set
+    var discontinuity = true
+        private set
+
+    private var arrival = -1L
+    private var ticks = 0L
+    private var sequence = 0
+    private var side = 0
+    private var anchorTicks = 0L
+    private var anchorMs = 0L
+    private var intervals = 0
+    private var ticksPerMs = 0.0
+    private var mapped = 0.0
+    private var rejected = false
+    private var synced = 0
+    private var skipped = 0
+    private var breaks = 0
+    private var maxLag = 0L
+
+    fun reset() {
+        arrival = -1L
+        ticksPerMs = 0.0
+        sampleMs = 0L
+        synchronizedClock = false
+        discontinuity = true
+        rejected = false
+        synced = 0
+        skipped = 0
+        breaks = 0
+        maxLag = 0L
+    }
+
+    /** Aggregate diagnostics only. Do not log poses, report identifiers or timestamps. */
+    fun summary() = "synced=$synced filtered=$skipped breaks=$breaks ticksPerMs=${ticksPerMs.roundToLong()} maxLagMs=$maxLag"
+
+    internal fun accept(now:Long, stamp:Long, seq:Int, ear:Int):Boolean {
+        val gap = now - arrival
+        val step = (seq - sequence) and 0xffff
+        val delta = stamp - ticks
+        val continuous = arrival >= 0 && gap in 0L..120L && side == ear && ticks > 0 && stamp > 0
+        // Exact repeats carry no new information. Permit a genuine restart after one suspect report.
+        val duplicate = step == 0 && delta == 0L
+        if (continuous && synchronizedClock && (duplicate || (!rejected && step >= 0x8000 && delta <= 0))) {
+            if (!duplicate) rejected = true
+            skipped++
+            return false
+        }
+        rejected = false
+        discontinuity = !continuous || step !in 1..8 || delta <= 0
+        if (!discontinuity) intervals++
+        if (!discontinuity && intervals == 8) {
+            val span = now - anchorMs
+            val scale = (stamp - anchorTicks).toDouble() / span.coerceAtLeast(1)
+            if (span !in 80L..640L || scale <= 0.0) {
+                discontinuity = true
+            } else {
+                if (ticksPerMs == 0.0) ticksPerMs = scale
+                else if (abs(scale / ticksPerMs - 1.0) <= 0.2) {
+                    ticksPerMs += (scale - ticksPerMs) * (if (synchronizedClock) 0.125 else 0.5)
+                    synchronizedClock = true
+                } else discontinuity = true
+            }
+            intervals = 0
+        }
+        if (!discontinuity && synchronizedClock) {
+            val dt = delta / ticksPerMs
+            mapped = min(now.toDouble(), mapped + dt)
+            if (dt !in 4.0..120.0 || now - mapped > 80.0 || mapped.roundToLong() <= sampleMs)
+                discontinuity = true
+        }
+        if (discontinuity) {
+            if (arrival >= 0 && (synchronizedClock || side != ear || gap > 120)) breaks++
+            ticksPerMs = 0.0
+            intervals = 0
+            synchronizedClock = false
+        }
+        if (intervals == 0) {
+            anchorTicks = stamp
+            anchorMs = now
+        }
+        arrival = now
+        ticks = stamp
+        side = ear
+        sequence = seq
+        if (!synchronizedClock) mapped = now.toDouble() else synced++
+        sampleMs = mapped.roundToLong()
+        maxLag = max(maxLag, now - sampleMs)
+        return true
+    }
+}
+
 object MotionCodec {
     /** SensorDataWX field 4 requests the firmware's actual service descriptors. */
     fun descriptorRequest(sequence:Int=256):ByteArray = envelope(byteArrayOf(8)+varint(sequence)+byteArrayOf(0x22,0))
@@ -79,13 +178,17 @@ object MotionCodec {
      * Decodes a frame once and optionally collects its sensor descriptors, so the
      * host's per-packet path parses the protobuf envelope only once.
      */
-    fun inspect(p:ByteArray, expectedService:Int?, servicesOut:MutableList<SensorService>?):Event.Motion? {
+    fun inspect(p:ByteArray, expectedService:Int?, servicesOut:MutableList<SensorService>?) =
+        inspect(p, expectedService, servicesOut, null, 0L)
+
+    fun inspect(p:ByteArray, expectedService:Int?, servicesOut:MutableList<SensorService>?,
+                timeline:MotionTimeline?, now:Long):Event.Motion? {
         val pbEnd = wxProtobufEnd(p, 0, p.size) ?: return null
         if (servicesOut != null && hasTopField(p, 12, pbEnd, 5)) {
             val top = fields(p, 12, pbEnd) ?: return null
             collectServices(p, top, servicesOut)
         }
-        return decodeFast(p, 12, pbEnd, expectedService)
+        return decodeFast(p, 12, pbEnd, expectedService, timeline, now)
     }
     fun rtBuddySetup():List<ByteArray> = listOf(
         byteArrayOf(0,0,0,0,1,0,3,0,0,0,0,0,0,0,0,0),byteArrayOf(4,0,0,0,1,0,0),
@@ -235,7 +338,8 @@ object MotionCodec {
         return false
     }
 
-    private fun decodeFast(p:ByteArray, from:Int, to:Int, expectedService:Int?):Event.Motion? {
+    private fun decodeFast(p:ByteArray, from:Int, to:Int, expectedService:Int?,
+                           timeline:MotionTimeline?=null, now:Long=0L):Event.Motion? {
         var pos=from
         while(pos<to){
             val kl=readVarintLen(p, pos, to);if(kl<0)return null
@@ -248,7 +352,7 @@ object MotionCodec {
                     val n=readVarintVal(p, pos, nl).toInt();pos+=nl
                     val fStart=pos;val fEnd=pos+n;pos=fEnd
                     if((id==3||id==7)&&n>0){
-                        decodeNestedFast(p, fStart, fEnd, id==7, expectedService)?.let{return it}
+                        decodeNestedFast(p, fStart, fEnd, id==7, expectedService, timeline, now)?.let{return it}
                     }}
                 1->pos+=8
                 5->pos+=4
@@ -258,12 +362,14 @@ object MotionCodec {
         return null
     }
 
-    private fun decodeNestedFast(p:ByteArray, from:Int, to:Int, requireService:Boolean, expectedService:Int?):Event.Motion? {
+    private fun decodeNestedFast(p:ByteArray, from:Int, to:Int, requireService:Boolean, expectedService:Int?,
+                                 timeline:MotionTimeline?, now:Long):Event.Motion? {
         if(!validateProtobuf(p, from, to, false))return null
         var service=-1
         var hasService=false
         var blobStart=-1
-        var blobLen=0
+        var timed=false
+        var motion:Event.Motion?=null
         var pos=from
         while(pos<to){
             val kl=readVarintLen(p, pos, to);if(kl<0)return null
@@ -275,12 +381,9 @@ object MotionCodec {
                     pos+=vl}
                 2->{val nl=readVarintLen(p, pos, to);if(nl<0)return null
                     val n=readVarintVal(p, pos, nl).toInt();pos+=nl
-                    if(id==3&&n>=58&&blobStart<0&&p.u(pos)==1&&p.u(pos+9)==3){
-                        val x=((p.u(pos+20) or (p.u(pos+21) shl 8)).toShort().toInt())/32768.0
-                        val y=((p.u(pos+22) or (p.u(pos+23) shl 8)).toShort().toInt())/32768.0
-                        val z=((p.u(pos+24) or (p.u(pos+25) shl 8)).toShort().toInt())/32768.0
-                        val qn=x*x+y*y+z*z
-                        if(qn in 0.01..1.01){blobStart=pos;blobLen=n}
+                    if(id==3 && motion==null) {
+                        motion=report(p,pos,n,service)
+                        if(motion!=null) { blobStart=pos; timed=n==58 }
                     }
                     pos+=n}
                 1->pos+=8
@@ -290,20 +393,44 @@ object MotionCodec {
         }
         if(requireService&&!hasService)return null
         if(service!=-1 && if(expectedService!=null)service!=expectedService else (service!=6&&service!=14&&service!=16))return null
-        if(blobStart<0||blobLen<58)return null
-        val flags=p.u(blobStart+10) or (p.u(blobStart+11) shl 8)
-        val side=when{
-            (flags and 0x4000)!=0->1 // Left
-            (flags and 0x8000)!=0->2 // Right
-            else->0
+        val result = motion ?: return null
+        if (timeline != null) {
+            val stamp = if(timed) sensorTime(p,blobStart) else 0L
+            if (!timeline.accept(now, stamp, u16(p,blobStart+54), result.side)) return null
         }
-        val x=((p.u(blobStart+20) or (p.u(blobStart+21) shl 8)).toShort().toInt())/32768.0
-        val y=((p.u(blobStart+22) or (p.u(blobStart+23) shl 8)).toShort().toInt())/32768.0
-        val z=((p.u(blobStart+24) or (p.u(blobStart+25) shl 8)).toShort().toInt())/32768.0
-        val w=sqrt(max(0.0,1.0-(x*x+y*y+z*z)))
-        val norm=sqrt(x*x+y*y+z*z+w*w)
-        if(!norm.isFinite()||norm<=1e-8)return null
-        return Event.Motion(Quaternion(x/norm,y/norm,z/norm,w/norm),service,side)
+        // Protobuf permits the service id to follow the report.
+        return if (result.service == service) result else result.copy(service=service)
+    }
+
+    private fun u16(p:ByteArray, i:Int) = p.u(i) or (p.u(i+1) shl 8)
+
+    private fun sensorTime(p:ByteArray, start:Int):Long {
+        var value=0L
+        for (i in 19 downTo 12) value = (value shl 8) or p.u(start+i).toLong()
+        return value
+    }
+
+    /** WX wraps the 49-byte v3 IMU report in a nine-byte header. */
+    private fun report(p:ByteArray, start:Int, size:Int, service:Int):Event.Motion? {
+        if (size < 58 || p.u(start)!=1 || p.u(start+9)!=3) return null
+        val v3 = size == 58
+        val flags = u16(p,start+10)
+        if (v3 && flags and 0x80 != 0) return null
+        val side=when {
+            flags and 0x4000 != 0 -> 1
+            flags and 0x8000 != 0 -> 2
+            else -> 0
+        }
+        val scale = if (v3) 32767.0 else 32768.0
+        val x = u16(p,start+20).toShort() / scale
+        val y = u16(p,start+22).toShort() / scale
+        val z = u16(p,start+24).toShort() / scale
+        val n = x*x+y*y+z*z
+        // Near identity is valid for a live sensor. Keep rejecting empty and unrecognized reports.
+        if (n>1.01 || (n<0.01 && (!v3 || sensorTime(p,start)<=0L))) return null
+        val w = sqrt(max(0.0, 1.0-n))
+        val norm = sqrt(n+w*w)
+        return Event.Motion(Quaternion(x/norm,y/norm,z/norm,w/norm), service, side)
     }
 
     fun decode(p:ByteArray,expectedService:Int?=null):Event.Motion? = decode(p, 0, p.size, expectedService)
@@ -319,24 +446,7 @@ object MotionCodec {
             val service=if(f.id==7)nested.firstOrNull{it.id==1}?.number?.toInt()?:continue else -1
             if(service!=-1 && if(expectedService!=null)service!=expectedService else (service!=6&&service!=14&&service!=16))continue
             for(field in nested){
-                if(field.id!=3||field.length<58)continue
-                val blob=field.start
-                if(p.u(blob)!=1||p.u(blob+9)!=3)continue
-                val flags=p.u(blob+10) or (p.u(blob+11) shl 8)
-                val side=when{
-                    (flags and 0x4000)!=0->1 // Left
-                    (flags and 0x8000)!=0->2 // Right
-                    else->0
-                }
-                val x=((p.u(blob+20) or (p.u(blob+21) shl 8)).toShort().toInt())/32768.0
-                val y=((p.u(blob+22) or (p.u(blob+23) shl 8)).toShort().toInt())/32768.0
-                val z=((p.u(blob+24) or (p.u(blob+25) shl 8)).toShort().toInt())/32768.0
-                val n=x*x+y*y+z*z
-                if(n !in 0.01..1.01)continue
-                val w=sqrt(max(0.0,1-n))
-                val norm=sqrt(n+w*w)
-                if(!norm.isFinite()||norm<=1e-8)continue
-                return Event.Motion(Quaternion(x/norm,y/norm,z/norm,w/norm),service,side)
+                if(field.id==3) report(p,field.start,field.length,service)?.let { return it }
             }
         }
         return null
