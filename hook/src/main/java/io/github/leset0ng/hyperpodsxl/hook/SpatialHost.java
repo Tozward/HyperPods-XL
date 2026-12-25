@@ -69,6 +69,7 @@ final class SpatialHost extends Binder {
     private Method removeRoutingListener;
     private BluetoothProfile profile;
     private BluetoothProfile headsetProfile;
+    private final PeerHandoffRecovery recovery = new PeerHandoffRecovery();
     private volatile String address = "";
     private String attempted = "";
     private boolean fixed;
@@ -322,6 +323,7 @@ final class SpatialHost extends Binder {
             cancelAvrcpVolumeSync();
             volumeRelinquished = false;
             avrcpReady = pendingVolumeSync = false;
+            recovery.cancel();
             address = target;
             attempted = "";
             legacyPreferenceChecked = false;
@@ -679,6 +681,7 @@ final class SpatialHost extends Binder {
         if (connect) {
             audioGateMode.set(SpatialWire.GATE_ALLOW);
         } else {
+            recovery.cancel();
             audioGateMode.set(SpatialWire.GATE_BLOCK_YIELDED);
         }
         boolean a2dpOk;
@@ -703,6 +706,50 @@ final class SpatialHost extends Binder {
             cancelAvrcpVolumeSync();
         }
         return a2dpOk || hfpOk;
+    }
+
+    void cancelRecovery(BluetoothDevice device) {
+        if (address.equalsIgnoreCase(device.getAddress())) recovery.cancel();
+    }
+
+    void observeClassicLink(byte[] raw, int status, int transport, int state, int reason) {
+        if (closed || transport != BluetoothDevice.TRANSPORT_BREDR || address.isEmpty()) return;
+        try {
+            BluetoothDevice device = adapter.getRemoteDevice(raw);
+            if (!address.equalsIgnoreCase(device.getAddress())) return;
+            long token = recovery.link(status, transport, state, reason, SystemClock.elapsedRealtime());
+            if (token < 0) return;
+            android.util.Log.w("XL-Route22", "remoteResourceLoss retry=scheduled");
+            main.postDelayed(() -> recoverIdleProfile(device, token), PeerHandoffRecovery.SETTLE_MS);
+        } catch (RuntimeException ignored) { /* Never interfere with the stack callback. */ }
+    }
+
+    private void recoverIdleProfile(BluetoothDevice device, long token) {
+        if (closed || !ReloadLifecycle.isActive() || !recovery.take(token, SystemClock.elapsedRealtime())) return;
+        try {
+            if (!address.equalsIgnoreCase(device.getAddress()) || !adapter.isEnabled() ||
+                    device.getBondState() != BluetoothDevice.BOND_BONDED || profile == null ||
+                    !config.getBoolean("enabled", false) ||
+                    !config.getBoolean(BluetoothAudioWire.VENDOR_SPOOF_PREFERENCE, false) ||
+                    !config.getBoolean("smart_routing", false) ||
+                    audioGateMode.get() != SpatialWire.GATE_ALLOW ||
+                    audio.getMode() != AudioManager.MODE_NORMAL || audio.isMusicActive() ||
+                    !profile.getConnectedDevices().isEmpty() ||
+                    (headsetProfile != null && !headsetProfile.getConnectedDevices().isEmpty())) return;
+            for (AudioDeviceInfo out : audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+                switch (out.getType()) {
+                    case AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLE_HEADSET,
+                         AudioDeviceInfo.TYPE_BLE_SPEAKER, AudioDeviceInfo.TYPE_HEARING_AID,
+                         AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                         AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE -> { return; }
+                }
+            }
+            // Request a single existing profile, with no policy, active-device or ownership writes.
+            if (getConnectionPolicy(profile, null, device) != CONNECTION_POLICY_ALLOWED ||
+                    profile.getConnectionState(device) != BluetoothProfile.STATE_DISCONNECTED) return;
+            boolean accepted = invokeProfileAction(profile, null, "connect", device, "A2DP");
+            android.util.Log.w("XL-Route22", "remoteResourceLoss accepted=" + accepted);
+        } catch (RuntimeException ignored) { /* Leave the platform in control. */ }
     }
 
     void noteProfileSelection(BluetoothDevice device, android.content.AttributionSource source, int caller) {
@@ -796,6 +843,7 @@ final class SpatialHost extends Binder {
         } else if (BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED.equals(action) && matches) {
             int state = intent.getIntExtra(BluetoothProfile.EXTRA_STATE, -1);
             if (state == BluetoothProfile.STATE_CONNECTED) {
+                recovery.connected();
                 pendingVolumeSync = true;
             } else if (state == BluetoothProfile.STATE_DISCONNECTED) {
                 pendingVolumeSync = false;
