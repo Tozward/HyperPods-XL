@@ -500,7 +500,9 @@ final class HostSmartRouting {
                 synchronized (wakePolicy) { wakePolicy.onYielded(SystemClock.elapsedRealtime()); }
             }
             bridge.onSmartRoutingStateChanged();
-            dispatch(actions);
+            Integer score = event.getAudioRoutingScore();
+            if (score == null) score = event.getOtherDeviceAudioCategory();
+            dispatch(actions, score == null ? 0 : score);
             scheduleStandbyRetirementCheck();
         });
     }
@@ -855,7 +857,25 @@ final class HostSmartRouting {
         });
     }
 
+    // AACP can report loss of ownership before the next media source is known.
+    // Keep the existing transport idle in that interval. A retained A2DP profile
+    // does not grant ownership and must never trigger a claim by itself.
+    static boolean retainMediaProfiles(String device, int sdk, SmartRoutingSnapshot snap,
+                                       int localScore, int peerScore, boolean connected) {
+        if (!"shennong".equals(device) || sdk != 37 || !connected || snap == null ||
+            !snap.getYieldedToPeer() || Boolean.TRUE.equals(snap.getOwnsConnection()) ||
+            snap.getBlockedByReverse() || localScore >= SmartRoutingCodec.SCORE_RINGTONE ||
+            peerScore >= SmartRoutingCodec.SCORE_RINGTONE) return false;
+        int source = snap.getAudioSourceState();
+        return source == SmartRoutingPolicy.AUDIO_SOURCE_NONE ||
+               source == SmartRoutingPolicy.AUDIO_SOURCE_MEDIA;
+    }
+
     private void dispatch(List<SmartRoutingAction> actions) {
+        dispatch(actions, 0);
+    }
+
+    private void dispatch(List<SmartRoutingAction> actions, int peerScore) {
         if (actions == null || actions.isEmpty()) return;
         List<SmartRoutingAction> async = new ArrayList<>();
         for (SmartRoutingAction action : actions) {
@@ -870,6 +890,14 @@ final class HostSmartRouting {
                 manualSelection.clear();
                 unmuteAfterTakeOver();
                 takeOverGraceUntil = 0L;
+                if (retainMediaProfiles(Build.DEVICE, Build.VERSION.SDK_INT, latestSnapshot,
+                        hostAudioScore, peerScore, isAudioConnected() && isActive())) {
+                    disconnectPendingUntil = 0L;
+                    main.removeCallbacks(playbackDebounceRunnable);
+                    main.removeCallbacks(retryPlaybackAfterCooldown);
+                    android.util.Log.w("XL-Route22", "peerYield profiles=retained");
+                    continue;
+                }
                 disconnectPendingUntil = SystemClock.elapsedRealtime() + DISCONNECT_PENDING_MS;
                 async.add(action);
             } else if (action instanceof SmartRoutingAction.ConnectAudio) {

@@ -16,7 +16,9 @@ final class AdapterLookup {
                 continue;
             }
             if (!Modifier.isStatic(method.getModifiers()) || method.getReturnType() != type) continue;
-            if (!method.canAccess(null)) method.setAccessible(true);
+            if (!Modifier.isPublic(type.getModifiers()) || !Modifier.isPublic(method.getModifiers())) {
+                method.setAccessible(true);
+            }
             return method.invoke(null);
         }
         throw new NoSuchMethodException(type.getName() + " singleton getter");
