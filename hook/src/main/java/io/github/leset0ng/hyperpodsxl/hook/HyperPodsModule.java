@@ -450,6 +450,32 @@ public final class HyperPodsModule extends XposedModule {
         // Observe successful Settings/System UI profile requests separately from
         // automatic stack reconnects. Never substitute a result or change admission.
         if ("shennong".equals(android.os.Build.DEVICE) && android.os.Build.VERSION.SDK_INT == 37) {
+            if ("OS4.0.2.0.XNBCNXM".equals(android.os.Build.VERSION.INCREMENTAL)) {
+                try {
+                    Class<?> remote = Class.forName("com.android.bluetooth.btservice.RemoteDevices", false, loader);
+                    Method callback = remote.getDeclaredMethod("aclStateChangeCallback", int.class,
+                            byte[].class, int.class, int.class, int.class, int.class, int.class);
+                    Class<?> binder = Class.forName("com.android.bluetooth.btservice.AdapterServiceBinder", false, loader);
+                    Method drop = binder.getDeclaredMethod("disconnectAllEnabledProfiles",
+                            BluetoothDevice.class, android.content.AttributionSource.class);
+                    hook(drop).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                        SpatialHost host = audioHost;
+                        if (host != null && chain.getArg(0) instanceof BluetoothDevice device)
+                            host.cancelRecovery(device);
+                        return chain.proceed();
+                    });
+                    hook(callback).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                        SpatialHost host = audioHost;
+                        if (host != null && chain.getArg(1) instanceof byte[] raw && raw.length == 6) {
+                            host.observeClassicLink(raw, (int)chain.getArg(0), (int)chain.getArg(3),
+                                    (int)chain.getArg(4), (int)chain.getArg(5));
+                        }
+                        return chain.proceed();
+                    });
+                } catch (Throwable error) {
+                    moduleLog(Log.WARN, "HyperPods-Audio", "Peer handoff recovery unavailable", error);
+                }
+            }
             try {
                 Class<?> binder = Class.forName("com.android.bluetooth.btservice.AdapterServiceBinder", false, loader);
                 Method connect = binder.getDeclaredMethod("connectAllEnabledProfiles",
