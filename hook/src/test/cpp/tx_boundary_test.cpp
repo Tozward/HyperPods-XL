@@ -120,6 +120,25 @@ void test_late() {
 }
 } // namespace
 int main() {
+    // Mac takes over first. Queue growth used to continue for 2.9 s before
+    // local suspend reached the worker. A late unflush must not resume it.
+    Stream handoff;
+    assert(handoff.step()==Result::kSent && handoff.pkt.pending_frames()==1);
+    tx.retire();
+    for (int i=0; i<300; ++i) {
+        tx.suspend(i%2==0);
+        tx.flush();
+        assert(tx.take_flush());
+        tx.feeding_reset();
+        assert(tx.blocked());
+        assert(handoff.step()==Result::kSuspended);
+        assert(submitted==0 && next_input==1 && encoded==1);
+    }
+    handoff.reset();
+    assert(!tx.blocked() && handoff.pkt.pending_frames()==0);
+    assert(handoff.step()==Result::kSent && !submitted);
+    assert(handoff.step()==Result::kSent && submitted==2 && accepted==1);
+    puts("peer retirement survives 300 old callbacks until a new encoder generation PASS");
     for (At step : {At::never, At::read, At::render, At::defer, At::encode})
         for (bool cancelled : {false,true}) test_suspend(step,cancelled);
     std::puts("10 suspend and failed-suspend paths, no stale AU or duplicate PCM PASS");

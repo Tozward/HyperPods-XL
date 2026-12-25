@@ -877,6 +877,9 @@ final class HostSmartRouting {
 
     private void dispatch(List<SmartRoutingAction> actions, int peerScore) {
         if (actions == null || actions.isEmpty()) return;
+        final boolean mediaYield = actions.contains(SmartRoutingAction.DisconnectAudio.INSTANCE)
+                && retainMediaProfiles(Build.DEVICE, Build.VERSION.SDK_INT, latestSnapshot,
+                    hostAudioScore, peerScore, isAudioConnected() && isActive());
         List<SmartRoutingAction> async = new ArrayList<>();
         for (SmartRoutingAction action : actions) {
             if (action instanceof SmartRoutingAction.Send) {
@@ -890,13 +893,9 @@ final class HostSmartRouting {
                 manualSelection.clear();
                 unmuteAfterTakeOver();
                 takeOverGraceUntil = 0L;
-                if (retainMediaProfiles(Build.DEVICE, Build.VERSION.SDK_INT, latestSnapshot,
-                        hostAudioScore, peerScore, isAudioConnected() && isActive())) {
-                    disconnectPendingUntil = 0L;
+                if (mediaYield) {
                     main.removeCallbacks(playbackDebounceRunnable);
                     main.removeCallbacks(retryPlaybackAfterCooldown);
-                    android.util.Log.w("XL-Route22", "peerYield profiles=retained");
-                    continue;
                 }
                 disconnectPendingUntil = SystemClock.elapsedRealtime() + DISCONNECT_PENDING_MS;
                 async.add(action);
@@ -924,7 +923,9 @@ final class HostSmartRouting {
                     }
                     sentPackets = true;
                 } else if (action instanceof SmartRoutingAction.DisconnectAudio) {
-                    if (spatialClient != null) spatialClient.setAudioRoute(addr, false);
+                    if (spatialClient != null && (!mediaYield || !spatialClient.yieldMedia(addr))) {
+                        spatialClient.setAudioRoute(addr, false);
+                    }
                 } else if (action instanceof SmartRoutingAction.ConnectAudio) {
                     if (sentPackets) {
                         try { Thread.sleep(CONNECT_AFTER_HIJACK_MS); } catch (InterruptedException ignored) {}

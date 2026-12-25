@@ -246,7 +246,7 @@ void init(const PeerParams* peer, void*, Read read, Enqueue enqueue) {
 // fresh encoder and a new AU sequence.
 void feeding_reset() {
     previous_tick = previous_packet = 0;
-    tx.reset();
+    tx.feeding_reset();
     count_boundary();
     if (hidl_session) ++window.reset;
     source.reset();
@@ -287,7 +287,7 @@ void send_frames(uint64_t timestamp_us) {
     const auto frames_before = window.frames;
     if (hidl_session && !window.worker) window.worker = gettid();
     const Result result = source.tick(timestamp_us, hidl_session ? measure_read : read_pcm, nullptr, encode_frame, nullptr,
-                                      &packets, spatialize, observe_suspend ? &tx : nullptr);
+                                      &packets, spatialize, (observe_suspend || tx.blocked()) ? &tx : nullptr);
     if (hidl_session) {
         if (result == Result::kSuspended) previous_tick = previous_packet = 0;
         else window.timing.tick(start, previous_tick);
@@ -364,6 +364,10 @@ const port::CodecPlugin kPlugin{
 }  // namespace
 
 const port::CodecPlugin* plugin() { return &kPlugin; }
+
+void retire_for_peer() {
+    if (ready.load(std::memory_order_acquire)) tx.retire();
+}
 
 bool encoder_ready() { return ready.load() && !faulted.load(); }
 

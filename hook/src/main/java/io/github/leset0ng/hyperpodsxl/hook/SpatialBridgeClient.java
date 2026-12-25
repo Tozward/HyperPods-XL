@@ -231,6 +231,13 @@ final class SpatialBridgeClient {
         }
     }
 
+    boolean yieldMedia(String address) {
+        Bundle extra = new Bundle();
+        extra.putBoolean("connect", false);
+        extra.putBoolean("keepHandsFree", true);
+        return request(SpatialWire.AUDIO_ROUTE, address, extra).getBoolean("ok", false);
+    }
+
     boolean setAudioRoute(String address, boolean connect) {
         if (address == null || address.isEmpty()) return false;
         Bundle extra = new Bundle();
