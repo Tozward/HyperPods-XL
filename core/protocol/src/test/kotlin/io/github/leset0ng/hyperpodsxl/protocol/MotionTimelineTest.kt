@@ -4,6 +4,7 @@ package io.github.leset0ng.hyperpodsxl.protocol
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.test.*
+import kotlin.math.abs
 
 class MotionTimelineTest {
     private fun frame(stamp: Long, seq: Int, x: Int = 16000, flags: Int = 0x4000,
@@ -42,6 +43,38 @@ class MotionTimelineTest {
             assertEquals(2, m.side)
             assertEquals(20L*i, t.sampleMs)
             assertFalse(t.synchronizedClock)
+        }
+    }
+
+    @Test fun duplicatesDuringClockAcquisitionDoNotDelayLockOrHideMovement() {
+        val t = MotionTimeline()
+        fun push(at:Long, i:Int, x:Int = 16000) =
+            MotionCodec.inspect(frame((1L+i)*20000, i, x), 6, null, t, at)
+        assertNotNull(push(0, 0))
+        assertNull(push(1, 0))
+        assertNotNull(push(2, 0, 16001))
+        t.reset()
+        repeat(17) { i ->
+            assertNotNull(push(20L*i, i))
+            assertNull(push(20L*i+1, i))
+        }
+        assertTrue(t.synchronizedClock)
+        assertNotNull(push(600, 16))
+        assertFalse(t.synchronizedClock)
+        t.reset()
+        assertNotNull(push(601, 16))
+    }
+
+    @Test fun periodicBatchingDoesNotAccumulateFalseLag() {
+        val t = MotionTimeline()
+        repeat(50000) { i ->
+            val at = 1000L + 20L*i
+            val delay = if (i > 0 && i%107 == 0) 20L else 0L
+            assertTrue(t.accept(at + delay, 1000000L + 20000L*i, (i+65510) and 0xffff, 1))
+            if (i >= 16) {
+                assertTrue(t.synchronizedClock)
+                assertTrue(abs(at - t.sampleMs) <= 5L)
+            }
         }
     }
 

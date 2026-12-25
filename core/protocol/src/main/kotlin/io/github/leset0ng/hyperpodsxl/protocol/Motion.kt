@@ -51,10 +51,11 @@ class MotionTimeline {
     private var ticks = 0L
     private var sequence = 0
     private var side = 0
+    private var previousPose:Quaternion? = null
     private var anchorTicks = 0L
     private var anchorMs = 0L
     private var intervals = 0
-    private var ticksPerMs = 0.0
+    private var msPerTick = 0.0
     private var mapped = 0.0
     private var rejected = false
     private var synced = 0
@@ -64,7 +65,8 @@ class MotionTimeline {
 
     fun reset() {
         arrival = -1L
-        ticksPerMs = 0.0
+        previousPose = null
+        msPerTick = 0.0
         sampleMs = 0L
         synchronizedClock = false
         discontinuity = true
@@ -76,16 +78,19 @@ class MotionTimeline {
     }
 
     /** Aggregate diagnostics only. Do not log poses, report identifiers or timestamps. */
-    fun summary() = "synced=$synced filtered=$skipped breaks=$breaks ticksPerMs=${ticksPerMs.roundToLong()} maxLagMs=$maxLag"
+    fun summary() = "synced=$synced filtered=$skipped breaks=$breaks ticksPerMs=${if (msPerTick > 0.0) (1.0 / msPerTick).roundToLong() else 0L} maxLagMs=$maxLag"
 
-    internal fun accept(now:Long, stamp:Long, seq:Int, ear:Int):Boolean {
+    internal fun accept(now:Long, stamp:Long, seq:Int, ear:Int, pose:Quaternion? = null):Boolean {
         val gap = now - arrival
         val step = (seq - sequence) and 0xffff
         val delta = stamp - ticks
         val continuous = arrival >= 0 && gap in 0L..120L && side == ear && ticks > 0 && stamp > 0
         // Exact repeats carry no new information. Permit a genuine restart after one suspect report.
         val duplicate = step == 0 && delta == 0L
-        if (continuous && synchronizedClock && (duplicate || (!rejected && step >= 0x8000 && delta <= 0))) {
+        // Before clock lock, require the same orientation too. Firmware with
+        // constant timing fields must still be able to report real movement.
+        val repeat = duplicate && (synchronizedClock || (pose != null && pose == previousPose))
+        if (continuous && (repeat || (synchronizedClock && !rejected && step >= 0x8000 && delta <= 0))) {
             if (!duplicate) rejected = true
             skipped++
             return false
@@ -95,27 +100,29 @@ class MotionTimeline {
         if (!discontinuity) intervals++
         if (!discontinuity && intervals == 8) {
             val span = now - anchorMs
-            val scale = (stamp - anchorTicks).toDouble() / span.coerceAtLeast(1)
+            // Average elapsed time, not frequency. A delayed arrival lengthens
+            // one window and shortens the next by the same amount.
+            val scale = span.toDouble() / (stamp - anchorTicks)
             if (span !in 80L..640L || scale <= 0.0) {
                 discontinuity = true
             } else {
-                if (ticksPerMs == 0.0) ticksPerMs = scale
-                else if (abs(scale / ticksPerMs - 1.0) <= 0.2) {
-                    ticksPerMs += (scale - ticksPerMs) * (if (synchronizedClock) 0.125 else 0.5)
+                if (msPerTick == 0.0) msPerTick = scale
+                else if (abs(msPerTick / scale - 1.0) <= 0.2) {
+                    msPerTick += (scale - msPerTick) * (if (synchronizedClock) 0.125 else 0.5)
                     synchronizedClock = true
                 } else discontinuity = true
             }
             intervals = 0
         }
         if (!discontinuity && synchronizedClock) {
-            val dt = delta / ticksPerMs
+            val dt = delta * msPerTick
             mapped = min(now.toDouble(), mapped + dt)
             if (dt !in 4.0..120.0 || now - mapped > 80.0 || mapped.roundToLong() <= sampleMs)
                 discontinuity = true
         }
         if (discontinuity) {
             if (arrival >= 0 && (synchronizedClock || side != ear || gap > 120)) breaks++
-            ticksPerMs = 0.0
+            msPerTick = 0.0
             intervals = 0
             synchronizedClock = false
         }
@@ -126,6 +133,7 @@ class MotionTimeline {
         arrival = now
         ticks = stamp
         side = ear
+        previousPose = pose
         sequence = seq
         if (!synchronizedClock) mapped = now.toDouble() else synced++
         sampleMs = mapped.roundToLong()
@@ -396,7 +404,7 @@ object MotionCodec {
         val result = motion ?: return null
         if (timeline != null) {
             val stamp = if(timed) sensorTime(p,blobStart) else 0L
-            if (!timeline.accept(now, stamp, u16(p,blobStart+54), result.side)) return null
+            if (!timeline.accept(now, stamp, u16(p,blobStart+54), result.side, result.orientation)) return null
         }
         // Protobuf permits the service id to follow the report.
         return if (result.service == service) result else result.copy(service=service)
