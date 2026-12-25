@@ -232,7 +232,13 @@ bool route_timestamp(const uint8_t* codec, const uint8_t* data, uint32_t* timest
     return dispatch.packet_timestamp(codec_for_info(codec), codec, data, timestamp);
 }
 
+// 0 = no call yet, 1 = accepted, -1 = rejected. The result belongs to
+// registration, not to a later toggle of the preference.
+std::atomic<int> di_registration{0};
+std::atomic<int> di_vendor{-1};
 bool observe_init(void* codecs) {
+    info("vendor_di_registration", di_registration.load(std::memory_order_acquire),
+         di_vendor.load(std::memory_order_relaxed));
     info("codec_init_begin", 0, 0);
     bool result = initialize_registration(codecs);
     info("codec_init_end", result, 0);
@@ -327,25 +333,49 @@ void* di_record_backup;
 std::atomic<bool> vendor_spoof_enabled{false};
 std::atomic<bool> vendor_spoof_hooked{false};
 
+// Android 17 on shennong has bool BTA_DmSetLocalDiRecord(record*).
+// Its *callee*, SDP_SetLocalDiRecord, takes the handle pointer, not BTA.
+bool observe_single_di_record(SdpDiRecordHeader* record) {
+    auto original = reinterpret_cast<bool (*)(SdpDiRecordHeader*)>(di_record_backup);
+    if (!original) return false;
+    const bool enabled = record && vendor_spoof_enabled.load(std::memory_order_acquire);
+    if (enabled) {
+        record->vendor = 0x004C;
+        record->vendor_id_source = 0x0001;
+    }
+    const int vendor = record ? record->vendor : -1;
+    const bool ok = original(record);
+    di_vendor.store(vendor, std::memory_order_relaxed);
+    di_registration.store(ok ? 1 : -1, std::memory_order_release);
+    info("vendor_di_result", ok ? 1 : -1, vendor);
+    return ok;
+}
+
 uint8_t observe_set_local_di_record(SdpDiRecordHeader* record, uint32_t* handle) {
     auto original = reinterpret_cast<SetLocalDiRecord>(di_record_backup);
     if (!original) return 1;  // BTA_FAILURE
     if (record && vendor_spoof_enabled.load(std::memory_order_acquire)) {
         const uint16_t original_vendor = record->vendor;
-        record->vendor = 0x004C;            // Apple Inc.
-        record->vendor_id_source = 0x0001;  // Bluetooth SIG
+        record->vendor = 0x004C;
+        record->vendor_id_source = 0x0001;
         info("vendor_di_spoofed", static_cast<int>(original_vendor), 0x004C);
     }
     return original(record, handle);
 }
 
 void install_vendor_spoof(uintptr_t base) {
-    void* target = resolve_symbol_containing(kImage, base, "BTA_DmSetLocalDiRecord");
+    void* single = nullptr;
+    SymbolQuery query{"_Z22BTA_DmSetLocalDiRecordP15t_sdp_di_record", &single};
+    resolve_symbols(kImage, base, &query, 1);
+    void* target = single ? single : resolve_symbol_containing(kImage, base, "BTA_DmSetLocalDiRecord");
     if (!target) {
         info("vendor_di_unavailable", 0, 0);
         return;
     }
-    const int hook_rc = hook(target, reinterpret_cast<void*>(&observe_set_local_di_record), &di_record_backup);
+    void* callback = single ? reinterpret_cast<void*>(&observe_single_di_record)
+                            : reinterpret_cast<void*>(&observe_set_local_di_record);
+    info("vendor_di_arity", single ? 1 : 2, 0);
+    const int hook_rc = hook(target, callback, &di_record_backup);
     if (hook_rc != 0 || !di_record_backup) {
         if (hook_rc == 0) unhook(target);
         info("vendor_di_hook_failed", 0, 0);

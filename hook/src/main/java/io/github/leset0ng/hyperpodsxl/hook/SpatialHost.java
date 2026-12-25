@@ -69,6 +69,8 @@ final class SpatialHost extends Binder {
     private Method removeRoutingListener;
     private BluetoothProfile profile;
     private BluetoothProfile headsetProfile;
+    // Unknown sessions must be treated as already used until a fresh connection is seen.
+    private boolean unusedMediaLink;
     private final PeerHandoffRecovery recovery = new PeerHandoffRecovery();
     private volatile String address = "";
     private String attempted = "";
@@ -324,6 +326,7 @@ final class SpatialHost extends Binder {
             volumeRelinquished = false;
             avrcpReady = pendingVolumeSync = false;
             recovery.cancel();
+            unusedMediaLink = false;
             address = target;
             attempted = "";
             legacyPreferenceChecked = false;
@@ -495,6 +498,7 @@ final class SpatialHost extends Binder {
         playbackScore = nextScore;
         if (playbackCallback != null && playbackActive != nextActive) DailySpatial.playback(nextActive);
         playbackActive = nextActive;
+        if (nextActive) unusedMediaLink = false;
         announcePlaybackChange(nextActive, nextScore);
     }
 
@@ -619,7 +623,17 @@ final class SpatialHost extends Binder {
         if (operation == SpatialWire.VOLUME) return onVolumeRequest(request);
         if (operation == SpatialWire.AUDIO_ROUTE) {
             boolean connect = request.getBoolean("connect", true);
-            boolean ok = setAudioRoute(target, connect);
+            boolean mediaYield = !connect && request.getBoolean("keepHandsFree", false);
+            if (mediaYield && unusedMediaLink && !playbackActive && profile != null) {
+                try {
+                    BluetoothDevice device = adapter.getRemoteDevice(target);
+                    if (profile instanceof BluetoothA2dp a2dp && !a2dp.isA2dpPlaying(device)) {
+                        android.util.Log.w("XL-Route22", "peerYield unused media link");
+                        return status(true, 0);
+                    }
+                } catch (RuntimeException ignored) { /* Close the uncertain stream. */ }
+            }
+            boolean ok = setAudioRoute(target, connect, mediaYield);
             return status(ok, ok ? 0 : R.string.hook_audio_request_failed);
         }
         if (operation == SpatialWire.AUDIO_GATE) {
@@ -670,7 +684,7 @@ final class SpatialHost extends Binder {
         }
     }
 
-    private boolean setAudioRoute(String deviceAddress, boolean connect) {
+    private boolean setAudioRoute(String deviceAddress, boolean connect, boolean mediaYield) {
         if (adapter == null || deviceAddress == null || deviceAddress.isEmpty()) return false;
         BluetoothDevice device;
         try {
@@ -682,6 +696,11 @@ final class SpatialHost extends Binder {
             audioGateMode.set(SpatialWire.GATE_ALLOW);
         } else {
             recovery.cancel();
+            unusedMediaLink = false;
+            if (mediaYield) {
+                BluetoothAudioNative.retirePeerStream();
+                android.util.Log.w("XL-Route22", "peerYield retire encoder and release A2DP");
+            }
             audioGateMode.set(SpatialWire.GATE_BLOCK_YIELDED);
         }
         boolean a2dpOk;
@@ -689,7 +708,7 @@ final class SpatialHost extends Binder {
         internalProfileAction.set(Boolean.TRUE);
         try {
             a2dpOk = applyProfileRoute(profile, BluetoothProfile.A2DP, device, connect, "A2DP");
-            hfpOk = applyProfileRoute(headsetProfile, BluetoothProfile.HEADSET, device, connect, "HFP");
+            hfpOk = !mediaYield && applyProfileRoute(headsetProfile, BluetoothProfile.HEADSET, device, connect, "HFP");
         } finally {
             internalProfileAction.set(Boolean.FALSE);
         }
@@ -844,6 +863,8 @@ final class SpatialHost extends Binder {
             int state = intent.getIntExtra(BluetoothProfile.EXTRA_STATE, -1);
             if (state == BluetoothProfile.STATE_CONNECTED) {
                 recovery.connected();
+                unusedMediaLink = intent.getIntExtra(BluetoothProfile.EXTRA_PREVIOUS_STATE, -1)
+                        == BluetoothProfile.STATE_CONNECTING;
                 pendingVolumeSync = true;
             } else if (state == BluetoothProfile.STATE_DISCONNECTED) {
                 pendingVolumeSync = false;
@@ -852,6 +873,7 @@ final class SpatialHost extends Binder {
             }
         } else if (BluetoothA2dp.ACTION_PLAYING_STATE_CHANGED.equals(action) && matches) {
             int state = intent.getIntExtra(BluetoothProfile.EXTRA_STATE, -1);
+            if (state == BluetoothA2dp.STATE_PLAYING) unusedMediaLink = false;
             if (state == BluetoothA2dp.STATE_PLAYING && pendingVolumeSync && avrcpReady) {
                 pendingVolumeSync = false;
                 scheduleAvrcpVolumeSync(device, PLAYING_SYNC_DELAY_MS);

@@ -18,6 +18,11 @@ Java_io_github_leset0ng_hyperpodsxl_hook_BluetoothAudioNative_installed(JNIEnv*,
     return port::installed();
 }
 
+extern "C" JNIEXPORT void JNICALL
+Java_io_github_leset0ng_hyperpodsxl_hook_BluetoothAudioNative_retirePeerStream(JNIEnv*, jclass) {
+    aeld::retire_for_peer();
+}
+
 // Called from the route/configuration path, never from the encoder thread.
 extern "C" JNIEXPORT void JNICALL
 Java_io_github_leset0ng_hyperpodsxl_hook_BluetoothAudioNative_setCeRestore(JNIEnv*, jclass, jboolean requested) {
