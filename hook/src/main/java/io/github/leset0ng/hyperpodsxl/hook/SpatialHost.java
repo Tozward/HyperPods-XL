@@ -97,7 +97,7 @@ final class SpatialHost extends Binder {
     private final java.util.concurrent.atomic.AtomicInteger audioGateMode =
         new java.util.concurrent.atomic.AtomicInteger(SpatialWire.GATE_ALLOW);
     private boolean playbackActive;
-    private int playbackScore = BluetoothAudioWire.SCORE_IDLE;
+    private volatile int playbackScore = BluetoothAudioWire.SCORE_IDLE;
     private AudioManager.AudioPlaybackCallback playbackCallback;
     private final ThreadLocal<Boolean> internalProfileAction = ThreadLocal.withInitial(() -> Boolean.FALSE);
     private static final ThreadLocal<Boolean> SUPPRESS_VOLUME_UI = ThreadLocal.withInitial(() -> Boolean.FALSE);
@@ -645,6 +645,11 @@ final class SpatialHost extends Binder {
             if (ok && connect && handoff.closing()) result.putBoolean("awaitDisconnect", true);
             return result;
         }
+        if (operation == SpatialWire.PEER_IDLE) {
+            handoff.peerIdle(request.getBoolean("idle") && volumeRelinquished &&
+                    audioGateMode.get() == SpatialWire.GATE_BLOCK_YIELDED);
+            return status(true, 0);
+        }
         if (operation == SpatialWire.AUDIO_GATE) {
             int mode = request.getInt("mode", SpatialWire.GATE_ALLOW);
             int nextGate = (mode >= SpatialWire.GATE_ALLOW && mode <= SpatialWire.GATE_BLOCK_STEALTH_CONTROL)
@@ -858,7 +863,7 @@ final class SpatialHost extends Binder {
     }
 
     // Negative means the call is unrelated or internal. Leave it unobserved.
-    int admissionGate(BluetoothDevice device, boolean outgoing) {
+    int admissionGate(BluetoothDevice device, boolean outgoing, boolean media) {
         String bound = address;
         if (closed || !ReloadLifecycle.isActive() || device == null || bound.isEmpty()) return -1;
         if (!bound.equalsIgnoreCase(device.getAddress())) return -1;
@@ -872,6 +877,11 @@ final class SpatialHost extends Binder {
             if (audioGateMode.compareAndSet(SpatialWire.GATE_BLOCK_YIELDED, SpatialWire.GATE_ALLOW)) {
                 DiagnosticLog.i(TAG, "Cleared Smart Routing yield guard for outgoing profile connect");
             }
+            return SpatialWire.GATE_ALLOW;
+        }
+        if (media && gate == SpatialWire.GATE_BLOCK_YIELDED
+                && handoff.admitStandby(SystemClock.elapsedRealtime(), playbackScore == BluetoothAudioWire.SCORE_IDLE)) {
+            android.util.Log.w("XL-Route22", "peerYield passive A2DP admission");
             return SpatialWire.GATE_ALLOW;
         }
         return gate;
@@ -917,6 +927,7 @@ final class SpatialHost extends Binder {
         BluetoothDevice device = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice.class);
         boolean matches = device != null && address.equalsIgnoreCase(device.getAddress());
         if (ACTIVE_DEVICE_CHANGED.equals(action)) {
+            if (device != null) handoff.cancelStandby();
             if (matches) {
                 pendingVolumeSync = true;
                 if (avrcpReady) scheduleAvrcpVolumeSync(device, AVRCP_SYNC_DELAY_MS);
@@ -999,6 +1010,7 @@ final class SpatialHost extends Binder {
     }
 
     private void setVolumeOwned(boolean owned) {
+        if (owned) handoff.cancelStandby();
         volumeRelinquished = !owned;
         cancelAvrcpVolumeSync();
         pendingVolumeSync = owned;

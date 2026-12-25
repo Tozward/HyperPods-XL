@@ -520,7 +520,7 @@ public final class HyperPodsModule extends XposedModule {
                 SpatialHost host = audioHost;
                 if (!(rawDevice instanceof BluetoothDevice device) || host == null) return chain.proceed();
                 boolean outgoing = Boolean.TRUE.equals(chain.getArg(1));
-                int gate = host.admissionGate(device, outgoing);
+                int gate = host.admissionGate(device, outgoing, "A2dpService".equals(profile));
                 if (gate < 0) return chain.proceed();
                 Object result = gate == SpatialWire.GATE_ALLOW ? chain.proceed() : Boolean.FALSE;
                 if (!outgoing && Boolean.FALSE.equals(result)) {

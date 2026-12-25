@@ -14,6 +14,7 @@ public final class SpatialWire {
      * Parcel layout: interface token, address, client binder, captured, sequence, x, y, z.
      */
     public static final int POSE_FAST=10;
+    public static final int PEER_IDLE=11;
 
     public static final int GATE_ALLOW = 0;
     public static final int GATE_BLOCK_YIELDED = 1;

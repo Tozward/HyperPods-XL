@@ -494,6 +494,18 @@ final class HostSmartRouting {
             }
             bridge.onSmartRoutingStateChanged();
             dispatch(actions);
+            // An idle source report permits a fresh inbound profile, never a claim.
+            if (spatialClient != null && snap.getYieldedToPeer()
+                    && "shennong".equals(Build.DEVICE) && Build.VERSION.SDK_INT == 37) {
+                long epoch = controlEpoch, revision = routeRevision;
+                String addr = bridge.boundAddress();
+                boolean idle = event.getState() == SmartRoutingPolicy.AUDIO_SOURCE_NONE
+                        && !snap.getBlockedByReverse() && policy.activeRemoteScore(selfMac) <= SmartRoutingCodec.SCORE_IDLE;
+                ioHandler.post(() -> {
+                    if (currentBatch(epoch, addr) && revision == routeRevision)
+                        spatialClient.peerIdle(addr, idle && !PopupDriver.hasCompetingBluetoothOutput(context, addr));
+                });
+            }
             scheduleStandbyRetirementCheck();
         });
     }

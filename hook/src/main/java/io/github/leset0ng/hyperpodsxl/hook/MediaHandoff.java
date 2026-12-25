@@ -11,20 +11,47 @@ final class MediaHandoff {
     private long acceptedAt = -1;
     private long requested = -1;
     private boolean automatic;
+    private long releasedAt = -1;
+    private boolean passiveCandidate;
+    private boolean peerIdle;
 
     synchronized void reset() {
+        cancelClaim();
         closing = false;
         acceptedAt = -1;
-        requested = -1;
     }
 
-    synchronized void cancelClaim() { requested = -1; }
+    synchronized void cancelClaim() {
+        requested = -1;
+        cancelStandby();
+    }
+
+    synchronized void cancelStandby() {
+        passiveCandidate = false;
+        releasedAt = -1;
+        peerIdle = false;
+    }
+
+    synchronized void peerIdle(boolean idle) {
+        peerIdle = idle && (closing || releasedAt >= 0);
+    }
+
+    // One inbound A2DP attempt per confirmed release. Keep ownership, HFP and
+    // volume gated. No timer or active reconnect, even if Android declines.
+    synchronized boolean admitStandby(long now, boolean localIdle) {
+        if (!peerIdle || !localIdle || releasedAt < 0 || now - releasedAt < MAX_WAIT_MS
+                || now - releasedAt > 90_000L) return false;
+        releasedAt = -1;
+        return true;
+    }
+
     synchronized boolean closing() { return closing; }
 
     synchronized boolean beginRelease() {
-        requested = -1;
+        cancelClaim();
         // A failed disconnect may itself trigger another peer-yield event.
         if (closing) return false;
+        passiveCandidate = true;
         closing = true;
         return true;
     }
@@ -50,7 +77,13 @@ final class MediaHandoff {
     static final int NONE = 0, AUTO = 1, EXPLICIT = 2;
     synchronized int disconnected(long now) {
         boolean reclaim = closing && requested >= 0 && now >= requested && now - requested <= MAX_WAIT_MS;
+        boolean passive = passiveCandidate && closing && requested < 0 && acceptedAt >= 0;
+        boolean idle = peerIdle;
         reset();
+        if (passive) {
+            releasedAt = now;
+            peerIdle = idle;
+        }
         return reclaim ? (automatic ? AUTO : EXPLICIT) : NONE;
     }
 }

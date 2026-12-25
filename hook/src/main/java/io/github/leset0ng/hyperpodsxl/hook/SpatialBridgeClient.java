@@ -231,6 +231,12 @@ final class SpatialBridgeClient {
         }
     }
 
+    void peerIdle(String address, boolean idle) {
+        Bundle extra = new Bundle();
+        extra.putBoolean("idle", idle);
+        request(SpatialWire.PEER_IDLE, address, extra);
+    }
+
     boolean yieldMedia(String address) {
         Bundle extra = new Bundle();
         extra.putBoolean("connect", false);
