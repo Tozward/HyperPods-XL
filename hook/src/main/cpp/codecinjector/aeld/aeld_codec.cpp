@@ -37,7 +37,9 @@ bool hidl_session = false;
 TxBoundary tx;
 void* set_flush_backup = nullptr;
 Enqueue stack_enqueue = nullptr;
+void (*stack_free)(void*) = nullptr;
 bool observe_suspend = false;
+unsigned stream_id = 0;
 uint64_t previous_tick = 0, previous_packet = 0;
 
 uint64_t now_us() {
@@ -53,6 +55,7 @@ struct Window {
     unsigned refused_aus = 0, blocked = 0, raced = 0, deferred = 0;
     unsigned discarded_aus = 0, discarded_dolby = 0, discarded_pcm = 0;
     unsigned flush = 0, reset = 0;
+    unsigned cancelled = 0, retired_in_flight = 0;
     size_t queue_peak = 0;
     unsigned samples = 0;
 } window;
@@ -72,14 +75,15 @@ void bind_tx_observer(const port::StackApi& stack) {
     char device[PROP_VALUE_MAX]{};
     __system_property_get("ro.product.device", device);
     if (strcmp(device, "shennong") || set_flush_backup) return;
-    void *setter = nullptr, *enqueue = nullptr;
+    void *setter = nullptr, *enqueue = nullptr, *release = nullptr;
     port::SymbolQuery queries[] = {
         {"_Z29btif_a2dp_source_set_tx_flushb", &setter},
         {"_ZL33btif_a2dp_source_enqueue_callbackP6BT_HDRmj", &enqueue},
+        {"_Z8osi_freePv", &release},
     };
     auto hook = port::active_hook();
     auto unhook = port::active_unhook();
-    if (!hook || !unhook || port::resolve_symbols(stack.image, stack.base, queries, 2) != 2 ||
+    if (!hook || !unhook || port::resolve_symbols(stack.image, stack.base, queries, 3) < 2 ||
         !setter || !enqueue) {
         info("aeld_tx_observer_missing", 0, 0);
         return;
@@ -92,6 +96,7 @@ void bind_tx_observer(const port::StackApi& stack) {
         return;
     }
     stack_enqueue = reinterpret_cast<Enqueue>(enqueue);
+    stack_free = reinterpret_cast<void (*)(void*)>(release);
 }
 
 bool first(unsigned int* counter, unsigned int limit) {
@@ -126,6 +131,7 @@ int encode_frame(void*, const int16_t* pcm, uint8_t* out, size_t capacity) {
 uint32_t measure_read(uint8_t* pcm, uint32_t size) {
     const auto start = now_us();
     const auto n = read_pcm(pcm, size);
+    if (n) tx.note_pcm();
     const auto elapsed = TimingWindow::span(now_us(), start);
     window.timing.read = std::max(window.timing.read, elapsed);
     window.timing.readSlow += elapsed > 5000;
@@ -134,8 +140,7 @@ uint32_t measure_read(uint8_t* pcm, uint32_t size) {
 }
 
 void* allocate_for_tx(size_t bytes) {
-    // Last point before acquiring a stack-owned buffer. The stack supplies
-    // no matching free callback, so transfer ownership even on refusal.
+    // Avoid allocating a packet for an already suspended stream.
     if (tx.blocked()) return nullptr;
     if (!hidl_session) return allocate(bytes);
     const auto start = now_us();
@@ -147,8 +152,16 @@ void* allocate_for_tx(size_t bytes) {
 bool observe_enqueue(port::BtHdr* packet, size_t frames, uint32_t pcm_bytes) {
     const uint16_t length = packet->len;
     const auto start = hidl_session ? now_us() : 0;
+    // A peer may have taken over during allocation or packet assembly.
+    // Only the matched stack allocator can release a not-yet-submitted packet.
+    if (observe_suspend && tx.discard_retired(packet, stack_free)) {
+        ++window.cancelled;
+        window.discarded_aus += frames;
+        return false;
+    }
     const bool result = system_enqueue(packet, frames, pcm_bytes);
     if (hidl_session) {
+        if (result && tx.retired()) ++window.retired_in_flight;
         const auto end = now_us();
         const auto elapsed = TimingWindow::span(end, start);
         window.timing.enqueue = std::max(window.timing.enqueue, elapsed);
@@ -178,17 +191,18 @@ void count_boundary() {
 }
 
 void report_window() {
-    port::audioReports.post([w=window, hold=packets.hold_us, longest=packets.max_hold_us,
+    port::audioReports.post([w=window, stream=stream_id, hold=packets.hold_us, longest=packets.max_hold_us,
             lost=port::audioReports.losses(), end=now_us()] {
         const auto& t = w.timing;
         __android_log_print(ANDROID_LOG_WARN, "HyperPods-Audio",
             "stage=aeld event=window tid=%d endUs=%llu ticks=%u packets=%u frames=%u idle=%u short=%u "
             "queuePeak=%zu samples=%u refused=%u refusedAu=%u blocked=%u raced=%u flush=%u reset=%u "
-            "discardedAu=%u discardedDolby=%u discardedBytes=%u deferred=%u holdUs=%llu maxHoldUs=%llu lostReports=%u",
+            "discardedAu=%u discardedDolby=%u discardedBytes=%u deferred=%u holdUs=%llu maxHoldUs=%llu lostReports=%u "
+            "stream=%u cancelled=%u inFlightAtRetire=%u",
             w.worker, (unsigned long long)end, w.ticks, w.packets, w.frames, w.idle, w.need,
             w.queue_peak, w.samples, w.refused, w.refused_aus, w.blocked, w.raced, w.flush, w.reset,
             w.discarded_aus, w.discarded_dolby, w.discarded_pcm, w.deferred,
-            (unsigned long long)hold, (unsigned long long)longest, lost);
+            (unsigned long long)hold, (unsigned long long)longest, lost, stream, w.cancelled, w.retired_in_flight);
         __android_log_print(ANDROID_LOG_WARN, "HyperPods-Audio",
             "stage=aeld event=deadline tid=%d endUs=%llu tickGapUs=%u packetGapUs=%u callbackUs=%u "
             "readUs=%u encodeUs=%u allocUs=%u enqueueUs=%u ticksOver15=%u packetsOver30=%u "
@@ -227,6 +241,7 @@ void cleanup() {
 void init(const PeerParams* peer, void*, Read read, Enqueue enqueue) {
     const auto token = tx.reset(false);
     release_resources();
+    ++stream_id;
     if (!encoder.open()) {
         info("aeld_encoder_open_failed", static_cast<int>(encoder.last_error()), 0);
         return;
@@ -375,5 +390,6 @@ void retire_for_peer() {
 }
 
 bool encoder_ready() { return tx.ready(); }
+bool encoder_used() { return tx.used(); }
 
 }  // namespace aeld

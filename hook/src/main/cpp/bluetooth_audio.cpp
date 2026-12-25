@@ -45,7 +45,8 @@ Java_io_github_leset0ng_hyperpodsxl_hook_BluetoothAudioNative_status(JNIEnv*, jc
     return (aeld::encoder_ready() ? 1 : 0) |
         (port::spatial().ready() ? 2 : 0) |
         (port::spatial().rendering() ? 4 : 0) |
-        (port::spatial().tracking() ? 8 : 0);
+        (port::spatial().tracking() ? 8 : 0) |
+        (aeld::encoder_used() ? 16 : 0);
 }
 
 extern "C" JNIEXPORT void JNICALL

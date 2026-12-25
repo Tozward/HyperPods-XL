@@ -27,6 +27,20 @@ public:
     bool retire(Epoch token) { return change(token, kRetired, kReady); }
     void retire() { retire(epoch()); }
     bool retired() const { return (load() & kRetired) != 0; }
+    // PLAYING can arrive after a short stream has already stopped. Remember
+    // real input across suspend/reset, until the encoder generation changes.
+    void note_pcm() {
+        const auto state = load();
+        if (!(state & kUsed)) change(state & ~kFlags, kUsed, 0);
+    }
+    bool used() const { return (load() & kUsed) != 0; }
+
+    // Only before enqueue. A stack callback owns its buffer even on refusal.
+    bool discard_retired(void* packet, void (*release)(void*)) const {
+        if (!release || !retired()) return false;
+        release(packet);
+        return true;
+    }
     bool feeding_reset(Epoch token) {
         return change(token, 0, kSuspend | kFlush | kReady, kRetired);
     }
@@ -42,7 +56,7 @@ public:
     bool observes_refusals() const { return (load() & kObserve) != 0; }
 private:
     static constexpr Epoch kSuspend = 1, kFlush = 2, kRetired = 4, kReady = 8,
-                           kClosed = 16, kObserve = 32, kStep = 64, kFlags = kStep - 1;
+                           kClosed = 16, kObserve = 32, kUsed = 64, kStep = 128, kFlags = kStep - 1;
     static_assert(std::atomic<Epoch>::is_always_lock_free);
     std::atomic<Epoch> state_{kObserve};
     Epoch load() const { return state_.load(std::memory_order_acquire); }

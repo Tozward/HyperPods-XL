@@ -5,6 +5,7 @@ final class BluetoothAudioNative {
     static final int DOLBY_READY = 2;
     static final int RENDERING = 4;
     static final int TRACKING = 8;
+    static final int ENCODER_USED = 16;
 
     private BluetoothAudioNative() {}
 

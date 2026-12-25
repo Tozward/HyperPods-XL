@@ -147,6 +147,43 @@ void test_generation() {
     assert(s.step()==Result::kSuspended && !accepted && submitted==2);
     std::puts("init/reset retirement, stale generation, observer-free retirement PASS");
 }
+void test_retire_during_allocation() {
+    static unsigned cancelled, transferred;
+    static bool matched, retire;
+    auto allocate = [](size_t bytes) {
+        auto p = std::malloc(bytes);
+        if (retire) std::thread([] { tx.retire(); }).join();
+        return p;
+    };
+    auto submit = [](BtHdr* packet, size_t, uint32_t) {
+        auto release = +[](void* p) { ++cancelled; std::free(p); };
+        if (tx.discard_retired(packet, matched ? release : nullptr)) return false;
+        ++transferred;
+        std::free(packet);
+        return !tx.retired();
+    };
+    for (bool available : {false, true}) {
+        matched = available;
+        for (bool interrupted : {false, true}) {
+            retire = interrupted;
+            cancelled = transferred = 0;
+            auto token = tx.reset();
+            assert(tx.publish(token) && !tx.used());
+            tx.note_pcm();
+            tx.suspend(true);
+            assert(tx.feeding_reset(token) && tx.publish(token) && tx.used());
+            Packetizer pkt{1011,allocate,submit};
+            pkt.use_pairs(true);
+            uint8_t au[300]{};
+            assert(pkt.add(au,sizeof(au)) && pkt.add(au,sizeof(au)));
+            assert(cancelled == unsigned(matched && retire) && cancelled + transferred == 1);
+            assert(!pkt.pending_frames() && pkt.timestamp()==960 && pkt.refusals()==unsigned(retire));
+            tx.close();
+            assert(!tx.used());
+        }
+    }
+    std::puts("PCM use survives suspend, late peer retirement frees or transfers exactly once PASS");
+}
 uint32_t cursor, chunk, expected_start;
 unsigned encoded_blocks;
 uint8_t pattern(unsigned n) {
@@ -219,6 +256,7 @@ void test_flush_during_encode() {
     assert(accepted==1 && submitted==4 && !rejected);
 }
 int main() {
+    test_retire_during_allocation();
     test_flush_during_encode();
     test_generation();
     test_gap_alignment();

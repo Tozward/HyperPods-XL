@@ -510,20 +510,25 @@ public final class HyperPodsModule extends XposedModule {
 
     private int hookAdmissionGuard(Class<?> serviceClass, String methodName) {
         int hooked = 0;
+        String profile = serviceClass.getSimpleName();
         for (Method method : serviceClass.getDeclaredMethods()) {
-            if (!methodName.equals(method.getName())) continue;
+            if (!methodName.equals(method.getName()) || method.getReturnType() != boolean.class) continue;
             Class<?>[] params = method.getParameterTypes();
             if (params.length < 2 || params[0] != BluetoothDevice.class || params[1] != boolean.class) continue;
             hook(method).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
                 Object rawDevice = chain.getArg(0);
-                Object rawOutgoing = chain.getArg(1);
-                if (rawDevice instanceof BluetoothDevice device && audioHost != null) {
-                    boolean outgoing = Boolean.TRUE.equals(rawOutgoing);
-                    if (audioHost.shouldBlockIncomingAudioProfile(device, outgoing)) {
-                        return false;
-                    }
+                SpatialHost host = audioHost;
+                if (!(rawDevice instanceof BluetoothDevice device) || host == null) return chain.proceed();
+                boolean outgoing = Boolean.TRUE.equals(chain.getArg(1));
+                int gate = host.admissionGate(device, outgoing);
+                if (gate < 0) return chain.proceed();
+                Object result = gate == SpatialWire.GATE_ALLOW ? chain.proceed() : Boolean.FALSE;
+                if (!outgoing && Boolean.FALSE.equals(result)) {
+                    String reason = gate == SpatialWire.GATE_ALLOW ? "downstream" :
+                            gate == SpatialWire.GATE_BLOCK_YIELDED ? "yield" : "stealth";
+                    Log.w("XL-Route22", "incoming rejected profile=" + profile + " source=" + reason);
                 }
-                return chain.proceed();
+                return result;
             });
             hooked++;
         }

@@ -631,7 +631,10 @@ final class SpatialHost extends Binder {
             if (mediaYield && !handoff.closing() && unusedMediaLink && !playbackActive && profile != null) {
                 try {
                     BluetoothDevice device = adapter.getRemoteDevice(target);
-                    if (profile instanceof BluetoothA2dp a2dp && !a2dp.isA2dpPlaying(device)) {
+                    // A short stream can finish before the PLAYING broadcast is delivered.
+                    // Preserve standby only when the encoder also saw no input on this link.
+                    if (profile instanceof BluetoothA2dp a2dp && !a2dp.isA2dpPlaying(device) &&
+                            (BluetoothAudioNative.status() & BluetoothAudioNative.ENCODER_USED) == 0) {
                         android.util.Log.w("XL-Route22", "peerYield unused media link");
                         return status(true, 0);
                     }
@@ -854,25 +857,24 @@ final class SpatialHost extends Binder {
         });
     }
 
-    boolean shouldBlockIncomingAudioProfile(BluetoothDevice device, boolean outgoing) {
+    // Negative means the call is unrelated or internal. Leave it unobserved.
+    int admissionGate(BluetoothDevice device, boolean outgoing) {
         String bound = address;
-        if (closed || !ReloadLifecycle.isActive() || device == null || bound.isEmpty()) return false;
-        if (!bound.equalsIgnoreCase(device.getAddress())) return false;
-        if (Boolean.TRUE.equals(internalProfileAction.get())) return false;
+        if (closed || !ReloadLifecycle.isActive() || device == null || bound.isEmpty()) return -1;
+        if (!bound.equalsIgnoreCase(device.getAddress())) return -1;
+        if (Boolean.TRUE.equals(internalProfileAction.get())) return -1;
         int gate = audioGateMode.get();
         if (gate == SpatialWire.GATE_BLOCK_STEALTH_CONTROL) {
             DiagnosticLog.i(TAG, "Blocked profile admission during stealth AACP control (outgoing=" + outgoing + ")");
-            return true;
+            return gate;
         }
         if (outgoing) {
             if (audioGateMode.compareAndSet(SpatialWire.GATE_BLOCK_YIELDED, SpatialWire.GATE_ALLOW)) {
                 DiagnosticLog.i(TAG, "Cleared Smart Routing yield guard for outgoing profile connect");
             }
-            return false;
+            return SpatialWire.GATE_ALLOW;
         }
-        if (gate != SpatialWire.GATE_BLOCK_YIELDED) return false;
-        DiagnosticLog.i(TAG, "Blocked AirPods standby incoming audio profile reconnect while yielded");
-        return true;
+        return gate;
     }
 
     boolean shouldBlockExplicitProfileConnect(BluetoothDevice device) {
@@ -931,6 +933,7 @@ final class SpatialHost extends Binder {
                 unusedMediaLink = previous == BluetoothProfile.STATE_CONNECTING;
                 pendingVolumeSync = !volumeRelinquished;
             } else if (state == BluetoothProfile.STATE_DISCONNECTED) {
+                unusedMediaLink = false;
                 pendingVolumeSync = false;
                 avrcpReady = false;
                 cancelAvrcpVolumeSync();
@@ -945,6 +948,7 @@ final class SpatialHost extends Binder {
             }
         } else if (BluetoothDevice.ACTION_ACL_DISCONNECTED.equals(action) && matches) {
             handoff.reset();
+            unusedMediaLink = false;
             volumeRelinquished = false;
             audioGateMode.set(SpatialWire.GATE_ALLOW);
             pendingVolumeSync = false;
