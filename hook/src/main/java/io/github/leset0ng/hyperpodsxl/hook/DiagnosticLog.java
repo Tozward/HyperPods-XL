@@ -8,6 +8,7 @@ import android.content.IntentFilter;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Parcel;
 import android.os.Process;
 import android.os.ResultReceiver;
 import android.os.SystemClock;
@@ -49,21 +50,41 @@ public final class DiagnosticLog {
         }
     }
 
+    /** A host cannot load the app's anonymous ResultReceiver subclass. Send only its framework proxy. */
+    public static Intent exportRequest(String host, ResultReceiver receiver) {
+        Parcel parcel = Parcel.obtain();
+        try {
+            receiver.writeToParcel(parcel, 0);
+            parcel.setDataPosition(0);
+            ResultReceiver proxy = ResultReceiver.CREATOR.createFromParcel(parcel);
+            return new Intent(ACTION).setPackage(host).addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY)
+                    .putExtra("created", SystemClock.elapsedRealtime()).putExtra("result", proxy);
+        } finally {
+            parcel.recycle();
+        }
+    }
+
     public static synchronized void install(Context context) {
         if (installed || !ReloadLifecycle.isActive()) return;
         Handler delivery = new Handler(Looper.getMainLooper());
         BroadcastReceiver receiver = new BroadcastReceiver() {
             @Override public void onReceive(Context host, Intent intent) {
-                if (!ReloadLifecycle.isActive() || !ACTION.equals(intent.getAction())) return;
-                long age = SystemClock.elapsedRealtime() - intent.getLongExtra("created", 0);
-                if (age < 0 || age > 3000) return;
-                ResultReceiver target = intent.getParcelableExtra("result", ResultReceiver.class);
-                if (target == null) return;
-                Bundle result = new Bundle();
-                result.putString("process", Application.getProcessName());
-                result.putString("log", snapshot());
-                try { target.send(1, result); }
-                catch (RuntimeException ignored) { /* The exporting app may have exited. */ }
+                if (!ReloadLifecycle.isActive() || intent == null || !ACTION.equals(intent.getAction())) return;
+                try {
+                    // Even reading the timestamp can trigger lazy unparcelling of other extras.
+                    long created = intent.getLongExtra("created", -1);
+                    long age = SystemClock.elapsedRealtime() - created;
+                    if (created < 0 || age < 0 || age > 3000) return;
+                    ResultReceiver target = intent.getParcelableExtra("result", ResultReceiver.class);
+                    if (target == null) return;
+                    Bundle result = new Bundle();
+                    result.putString("process", Application.getProcessName());
+                    result.putString("log", snapshot());
+                    target.send(1, result);
+                } catch (RuntimeException ignored) {
+                    // Incompatible or departed clients must never terminate the Bluetooth host.
+                    Log.w("HyperPods-XL", "Skipping unavailable diagnostic log request");
+                }
             }
         };
         context.registerReceiver(receiver, new IntentFilter(ACTION), PERMISSION, delivery, Context.RECEIVER_EXPORTED);

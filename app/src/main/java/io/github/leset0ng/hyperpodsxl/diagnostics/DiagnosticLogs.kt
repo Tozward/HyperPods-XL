@@ -2,14 +2,12 @@ package io.github.leset0ng.hyperpodsxl.diagnostics
 
 import android.app.Application
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.ResultReceiver
-import android.os.SystemClock
 import android.widget.Toast
 import io.github.leset0ng.hyperpodsxl.BuildConfig
 import io.github.leset0ng.hyperpodsxl.R
@@ -173,8 +171,7 @@ object DiagnosticLogs {
         try {
             hosts.forEach { host ->
                 runCatching {
-                    context.sendBroadcast(Intent(DiagnosticLog.ACTION).setPackage(host)
-                        .putExtra("created", SystemClock.elapsedRealtime()).putExtra("result", receiver))
+                    context.sendBroadcast(DiagnosticLog.exportRequest(host, receiver))
                 }.onFailure { DiagnosticLog.w("HyperPods-XL", "Host log request unavailable: ${host}", it) }
             }
             delay(1500)
