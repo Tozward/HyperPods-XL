@@ -447,6 +447,30 @@ public final class HyperPodsModule extends XposedModule {
         } catch (Throwable error) {
             moduleLog(Log.WARN, "HyperPods-Audio", "HFP profile guard unavailable", error);
         }
+        // Observe successful Settings/System UI profile requests separately from
+        // automatic stack reconnects. Never substitute a result or change admission.
+        if ("shennong".equals(android.os.Build.DEVICE) && android.os.Build.VERSION.SDK_INT == 37) {
+            try {
+                Class<?> binder = Class.forName("com.android.bluetooth.btservice.AdapterServiceBinder", false, loader);
+                Method connect = binder.getDeclaredMethod("connectAllEnabledProfiles",
+                    BluetoothDevice.class, android.content.AttributionSource.class);
+                if (connect.getReturnType() == int.class) {
+                    hook(connect).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                        int caller = android.os.Binder.getCallingUid();
+                        Object result = chain.proceed();
+                        SpatialHost host = audioHost;
+                        if (host != null && Integer.valueOf(0).equals(result)
+                                && chain.getArg(0) instanceof BluetoothDevice device
+                                && chain.getArg(1) instanceof android.content.AttributionSource source) {
+                            host.noteProfileSelection(device, source, caller);
+                        }
+                        return result;
+                    });
+                }
+            } catch (Throwable error) {
+                moduleLog(Log.WARN, "HyperPods-Audio", "Profile selection observer unavailable", error);
+            }
+        }
         int total = a2dpHooks + hfpHooks;
         if (a2dpHooks > 0 && hfpHooks > 0) {
             installed("Smart Routing profile guard (A2DP=" + a2dpHooks + ", HFP=" + hfpHooks + ")");

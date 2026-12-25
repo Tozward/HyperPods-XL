@@ -99,6 +99,7 @@ final class HostSmartRouting {
     private final SmartRoutingYieldBanner yieldBanner = new SmartRoutingYieldBanner();
 
     private volatile boolean closed;
+    private final ManualProfileSelection manualSelection = new ManualProfileSelection();
     private boolean audioStateKnown;
     private boolean audioReady;
     private int wearCount = -1;
@@ -129,6 +130,14 @@ final class HostSmartRouting {
             if (closed || !ReloadLifecycle.isActive() || intent == null) return;
             String action = intent.getAction();
             if (action == null) return;
+            if (ManualProfileSelection.ACTION.equals(action)) {
+                if (getSentFromUid() != android.os.Process.BLUETOOTH_UID ||
+                        !BluetoothAudioWire.HOST.equals(getSentFromPackage()) || !isActive()) return;
+                String address = intent.getStringExtra("address");
+                if (address == null || !address.equalsIgnoreCase(bridge.boundAddress()) || audioReady) return;
+                manualSelection.request(address, intent.getLongExtra("at", 0), SystemClock.elapsedRealtime());
+                return;
+            }
             if (BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED.equals(action)) {
                 BluetoothDevice device = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice.class);
                 if (device == null || !device.getAddress().equalsIgnoreCase(bridge.boundAddress())) return;
@@ -170,6 +179,7 @@ final class HostSmartRouting {
         IntentFilter filter = new IntentFilter();
         filter.addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED);
         filter.addAction(ACTIVE_DEVICE_CHANGED);
+        filter.addAction(ManualProfileSelection.ACTION);
         filter.addAction(Intent.ACTION_SCREEN_OFF);
         filter.addAction(Intent.ACTION_SCREEN_ON);
         this.context.registerReceiver(systemReceiver, filter, null, main, Context.RECEIVER_EXPORTED);
@@ -267,6 +277,7 @@ final class HostSmartRouting {
                 main.removeCallbacks(retryPlaybackAfterCooldown);
                 main.removeCallbacks(standbyRetireRunnable);
                 main.removeCallbacks(settleWakeRunnable);
+                manualSelection.source("", false);
                 policy.reset();
                 publishSnapshot();
                 ownsSeen = false;
@@ -452,6 +463,9 @@ final class HostSmartRouting {
             }
             boolean suppressYield = remoteEvent && SystemClock.elapsedRealtime() < takeOverGraceUntil;
             boolean localAudio = isAudioConnected() && SystemClock.elapsedRealtime() >= disconnectPendingUntil;
+            manualSelection.source(event.getMac(), remoteEvent &&
+                event.getState() == SmartRoutingPolicy.AUDIO_SOURCE_MEDIA);
+            if (localAudio && keepManualRoute()) suppressYield = true;
             List<SmartRoutingAction> actions = policy.onAudioSource(selfMac, event, localAudio, suppressYield);
             DiagnosticLog.i(TAG, "SmartRouting audioSource state=" + event.getState()
                 + " mac=" + event.getMac() + " localAudio=" + localAudio
@@ -575,6 +589,7 @@ final class HostSmartRouting {
             int prevScore = hostAudioScore;
             int normalizedScore = Math.max(audioScore, SmartRoutingCodec.SCORE_IDLE);
             hostAudioScore = normalizedScore;
+            if (normalizedScore >= SmartRoutingCodec.SCORE_HIJACK_MIN) manualSelection.clear();
             boolean streaming = normalizedScore >= SmartRoutingCodec.SCORE_HIJACK_MIN;
             if (isActive()) {
                 List<SmartRoutingAction> scoreUpdates = policy.onLocalAudioScoreChanged(
@@ -621,6 +636,13 @@ final class HostSmartRouting {
         return false;
     }
 
+    private boolean keepManualRoute() {
+        SmartRoutingSnapshot snap = latestSnapshot;
+        return manualSelection.keep(bridge.boundAddress(), SystemClock.elapsedRealtime(),
+            hostAudioScore >= SmartRoutingCodec.SCORE_HIJACK_MIN,
+            Boolean.TRUE.equals(snap.getOwnsConnection()), snap.getBlockedByReverse());
+    }
+
     private void onAudioRouteConnected() {
         disconnectPendingUntil = 0L;
         synchronized (wakePolicy) { wakePolicy.onReclaimedOrAudioConnected(); }
@@ -628,6 +650,10 @@ final class HostSmartRouting {
         if (!isActive()) return;
         if (SystemClock.elapsedRealtime() < takeOverGraceUntil) return;
         String selfMac = localBluetoothMac();
+        if (keepManualRoute()) {
+            DiagnosticLog.i(TAG, "Preserved explicit idle profile connection during remote media");
+            return;
+        }
         List<SmartRoutingAction> actions = policy.onLocalAudioConnected(selfMac);
         latestSnapshot = policy.snapshot(selfMac);
         if (actions.isEmpty()) return;
@@ -637,6 +663,7 @@ final class HostSmartRouting {
     }
 
     private void onAudioRouteDisconnected() {
+        manualSelection.clear();
         disconnectPendingUntil = 0L;
         if (policy.snapshot(localBluetoothMac()).getYieldedToPeer()) {
             synchronized (wakePolicy) { wakePolicy.onYielded(SystemClock.elapsedRealtime()); }
@@ -840,6 +867,7 @@ final class HostSmartRouting {
                     yieldCooldownUntil = SystemClock.elapsedRealtime() + YIELD_COOLDOWN_MS;
                 }
             } else if (action instanceof SmartRoutingAction.DisconnectAudio) {
+                manualSelection.clear();
                 unmuteAfterTakeOver();
                 takeOverGraceUntil = 0L;
                 disconnectPendingUntil = SystemClock.elapsedRealtime() + DISCONNECT_PENDING_MS;
@@ -850,6 +878,7 @@ final class HostSmartRouting {
             } else if (action instanceof SmartRoutingAction.YieldedToPeer yielded) {
                 applyBanner(yieldBanner.onYield(yielded.getPeerHint(), yielded.getReversed(), SystemClock.elapsedRealtime()));
             } else if (action instanceof SmartRoutingAction.ClaimedAudio) {
+                manualSelection.clear();
                 bridge.beginVolumeClaim();
                 applyBanner(yieldBanner.onReclaimedOrDisconnected());
             }

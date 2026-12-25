@@ -705,6 +705,26 @@ final class SpatialHost extends Binder {
         return a2dpOk || hfpOk;
     }
 
+    void noteProfileSelection(BluetoothDevice device, android.content.AttributionSource source, int caller) {
+        String bound = address;
+        if (closed || !ReloadLifecycle.isActive() || bound.isEmpty()
+                || !bound.equalsIgnoreCase(device.getAddress())) return;
+        String name = source.getPackageName();
+        if (name == null) return;
+        try {
+            int uid = context.getPackageManager().getPackageUid(name, 0);
+            if (!ManualProfileSelection.trustedUi(name, source.getUid(), caller, uid)) return;
+        } catch (android.content.pm.PackageManager.NameNotFoundException | RuntimeException unavailable) {
+            return;
+        }
+        long at = SystemClock.elapsedRealtime();
+        main.post(() -> {
+            if (closed || !ReloadLifecycle.isActive() || !bound.equalsIgnoreCase(address)) return;
+            sendAudioNotice(new Intent(ManualProfileSelection.ACTION)
+                .putExtra("address", bound).putExtra("at", at), "Profile selection notice failed");
+        });
+    }
+
     boolean shouldBlockIncomingAudioProfile(BluetoothDevice device, boolean outgoing) {
         String bound = address;
         if (closed || !ReloadLifecycle.isActive() || device == null || bound.isEmpty()) return false;
